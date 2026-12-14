@@ -7,7 +7,7 @@
 # suspended. If hibernation cannot work right now, it is a plain suspend, as before.
 SLEEP=/usr/lib/systemd/systemd-sleep
 CONF=/run/systemd/sleep.conf.d/90-mac-standby.conf
-plain { rm -f $CONF; logger -t mac-sleep "plain suspend: $1"; exec $SLEEP suspend; }
+plain() { rm -f $CONF; logger -t mac-sleep "plain suspend: $1"; exec $SLEEP suspend; }
 
 swapon --show=NAME --noheadings | grep -qx /swapfile || plain "the swap file is not on"
 # initramfs with the resume support: what hibernate-setup.sh boot sets up, for this and for future kernels

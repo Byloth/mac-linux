@@ -51,16 +51,16 @@ class KbdBacklight:
         self.kbd = Gio.DBusProxy.new_sync(self.sysbus, 0, None, "org.freedesktop.UPower",
                                           "/org/freedesktop/UPower/KbdBacklight",
                                           "org.freedesktop.UPower.KbdBacklight", None)
-        self.max = self.kbd.call_sync("GetMaxBrightness", None, 0, -1, None).unpack[0]
-        self.value = self.kbd.call_sync("GetBrightness", None, 0, -1, None).unpack[0]
+        self.max = self.kbd.call_sync("GetMaxBrightness", None, 0, -1, None).unpack()[0]
+        self.value = self.kbd.call_sync("GetBrightness", None, 0, -1, None).unpack()[0]
         if self.max <= 0:
             raise GLib.Error("no keyboard backlight")
         self.settings = None
-        source = Gio.SettingsSchemaSource.get_default
+        source = Gio.SettingsSchemaSource.get_default()
         if source is not None and source.lookup(SCHEMA, True) is not None:
             self.settings = Gio.Settings.new(SCHEMA)
             self.settings.connect("changed", self.on_settings)
-        self.read_settings
+        self.read_settings()
         if self.settings is None:
             self.level = self.value / self.max or 0.5
         self.recent = {}        # values we wrote -> time
@@ -75,14 +75,14 @@ class KbdBacklight:
                                               "/org/gnome/Mutter/IdleMonitor/Core",
                                               "org.gnome.Mutter.IdleMonitor", None)
         self.monitor.connect("g-signal", self.on_monitor_signal)
-        self.arm_idle
+        self.arm_idle()
         self.sensor = Gio.DBusProxy.new_sync(self.sysbus, 0, None, "net.hadess.SensorProxy",
                                              "/net/hadess/SensorProxy", "net.hadess.SensorProxy", None)
         self.sensor.connect("g-properties-changed", self.on_sensor_props)
         self.sensor.call_sync("ClaimLight", None, 0, -1, None)
         v = self.sensor.get_cached_property("LightLevel")
         if v is not None:
-            self.lux = float(v.unpack)
+            self.lux = float(v.unpack())
         log(f"start: backlight {self.value}/{self.max}, level {self.level:.2f}, idle timeout {self.idle_timeout} s, "
             f"lux {self.lux}, enabled {self.enabled}")
         self.update("start", FADE_IN_S)
@@ -97,11 +97,11 @@ class KbdBacklight:
 
     def on_settings(self, settings, key):
         old = (self.enabled, self.idle_timeout)
-        self.read_settings
+        self.read_settings()
         if key == "idle-timeout" and self.idle_timeout != old[1]:
-            self.arm_idle
+            self.arm_idle()
         if key == "enabled" and not self.enabled:
-            self.stop_ramp        # hands off: the backlight stays where it is, GNOME's keys work as usual
+            self.stop_ramp()        # hands off: the backlight stays where it is, GNOME's keys work as usual
             log("disabled")
             return
         self.update(f"setting {key}", FADE_IN_S)
@@ -117,18 +117,18 @@ class KbdBacklight:
             self.idle_watch = 0
         if self.idle_timeout > 0:
             self.idle_watch = self.monitor.call_sync(
-                "AddIdleWatch", GLib.Variant("(t)", (self.idle_timeout * 1000,)), 0, -1, None).unpack[0]
+                "AddIdleWatch", GLib.Variant("(t)", (self.idle_timeout * 1000,)), 0, -1, None).unpack()[0]
         elif self.idle:
             self.idle = False
 
     def on_monitor_signal(self, proxy, sender, signal, params):
         if signal != "WatchFired":
             return
-        wid = params.unpack[0]
+        wid = params.unpack()[0]
         if wid == self.idle_watch:
             self.idle = True
             # one-shot watch: fires at the next input
-            self.active_watch = self.monitor.call_sync("AddUserActiveWatch", None, 0, -1, None).unpack[0]
+            self.active_watch = self.monitor.call_sync("AddUserActiveWatch", None, 0, -1, None).unpack()[0]
             self.update("idle", FADE_OUT_S)
         elif wid == self.active_watch:
             self.active_watch = 0
@@ -137,13 +137,13 @@ class KbdBacklight:
 
     def user_active(self):
         try:
-            return self.monitor.call_sync("GetIdletime", None, 0, 500, None).unpack[0] < USER_ACTIVE_MS
+            return self.monitor.call_sync("GetIdletime", None, 0, 500, None).unpack()[0] < USER_ACTIVE_MS
         except GLib.Error:
             return True
 
     # --- light ----------------------------------------------------------------------------------------
     def on_sensor_props(self, proxy, changed, invalidated):
-        if "LightLevel" in changed.keys:
+        if "LightLevel" in changed.keys():
             self.lux = float(changed["LightLevel"])
             self.update("light", FADE_LIGHT_S)
 
@@ -165,15 +165,15 @@ class KbdBacklight:
     def target(self):
         if self.idle:
             return 0
-        f = self.ambient_factor
+        f = self.ambient_factor()
         if f <= 0 or self.level <= 0:
             return 0
         return max(1, round(self.level * f * self.max))     # dimmed by the light, but not off
 
     def write(self, v):
         v = int(min(self.max, max(0, v)))
-        now = time.monotonic
-        self.recent = {k: t for k, t in self.recent.items if now - t < OURS_S}
+        now = time.monotonic()
+        self.recent = {k: t for k, t in self.recent.items() if now - t < OURS_S}
         self.recent[v] = now
         self.value = v
         self.kbd.call("SetBrightness", GLib.Variant("(i)", (v,)), 0, -1, None, None)
@@ -186,8 +186,8 @@ class KbdBacklight:
     def update(self, why, seconds):
         if not self.enabled:
             return
-        goal = self.target
-        self.stop_ramp
+        goal = self.target()
+        self.stop_ramp()
         if goal == self.value:
             return
         start, steps = self.value, max(1, int(seconds * RAMP_HZ))
@@ -195,7 +195,7 @@ class KbdBacklight:
         if why != "light":
             log(f"{why}: {start} -> {goal} (level {self.level:.2f}, lux {self.lux}, idle {self.idle})")
 
-        def step:
+        def step():
             state["i"] += 1
             k = state["i"] / steps
             v = round(start + (goal - start) * k)
@@ -210,8 +210,8 @@ class KbdBacklight:
     def on_kbd_signal(self, proxy, sender, signal, params):
         if signal != "BrightnessChanged":
             return
-        v = params.unpack[0]
-        now = time.monotonic
+        v = params.unpack()[0]
+        now = time.monotonic()
         if v in self.recent and now - self.recent[v] < OURS_S:
             return
         if v == self.value or not self.enabled:
@@ -219,29 +219,29 @@ class KbdBacklight:
             return
         # not ours: the keys or the slider if the user is at the machine, otherwise something else
         # (GNOME switching the backlight off and on around the screen blanking): then just follow it
-        self.stop_ramp
+        self.stop_ramp()
         self.value = v
-        if not self.user_active:
+        if not self.user_active():
             # GNOME lights the keyboard at its own dim level when it dims the screen: while idle that is not
             # wanted (seen: the backlight came back on with the screen dimming and stayed on)
             self.update("foreign change", FADE_OUT_S)
             return
-        f = self.ambient_factor
+        f = self.ambient_factor()
         self.level = min(1.0, v / self.max / f) if f > 0 else (0.0 if v == 0 else self.level)
         log(f"user: backlight {v}/{self.max} -> level {self.level:.2f} (lux {self.lux})")
-        self.save_level
+        self.save_level()
 
 
-def main:
-    loop = GLib.MainLoop
+def main():
+    loop = GLib.MainLoop()
     try:
-        KbdBacklight
+        KbdBacklight()
     except GLib.Error as e:
         log(f"startup failed: {e.message}")
         return 1
-    loop.run
+    loop.run()
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main)
+    sys.exit(main())

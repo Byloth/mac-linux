@@ -94,11 +94,11 @@ class AutoBrightness:
         self.sysbus = Gio.bus_get_sync(Gio.BusType.SYSTEM)
         self.curve = dict(DEFAULT_CURVE)
         self.settings = None
-        source = Gio.SettingsSchemaSource.get_default
+        source = Gio.SettingsSchemaSource.get_default()
         if source is not None and source.lookup(SCHEMA, True) is not None:
             self.settings = Gio.Settings.new(SCHEMA)
         self.enabled = self.settings.get_boolean("enabled") if self.settings else True
-        self.load
+        self.load()
         self.lux = None
         self.serial = 0
         self.bl_min, self.bl_max, self.value = 10, P_MAX, None
@@ -121,13 +121,13 @@ class AutoBrightness:
                                   "/io/github/byloth/MacLinux/Brightness", None, 0, self.on_user_signal)
         self.sensor = Gio.DBusProxy.new_sync(self.sysbus, 0, None, "net.hadess.SensorProxy",
                                              "/net/hadess/SensorProxy", "net.hadess.SensorProxy", None)
-        self.mutter.connect("g-properties-changed", lambda *a: self.read_limits)
+        self.mutter.connect("g-properties-changed", lambda *a: self.read_limits())
         # real value from the kernel: mutter does not update its Backlight property when the keys change
         # brightness (the Shell writes in-process), so the property keeps the old value
         self.udev = GUdev.Client.new(["backlight"])
         self.udev.connect("uevent", self.on_uevent)
         self.sensor.connect("g-properties-changed", self.on_sensor_props)
-        self.read_backlight
+        self.read_backlight()
         self.ref = self.value
         self.sensor.call_sync("ClaimLight", None, 0, -1, None)
         if self.settings:
@@ -136,11 +136,11 @@ class AutoBrightness:
         log(f"automatic brightness {'on' if self.enabled else 'off'}")
         level = self.sensor.get_cached_property("LightLevel")
         if level is not None:
-            self.on_lux(level.unpack)
+            self.on_lux(level.unpack())
 
     # --- persistent state ---
     @staticmethod
-    def load_json:
+    def load_json():
         try:
             with open(STATE) as f:
                 data = json.load(f)
@@ -152,15 +152,15 @@ class AutoBrightness:
 
     def load(self):
         if self.settings is None:
-            self.curve = self.load_json or dict(DEFAULT_CURVE)
+            self.curve = self.load_json() or dict(DEFAULT_CURVE)
         else:
-            old = self.load_json
+            old = self.load_json()
             if old is not None and self.settings.get_user_value("curve") is None:
                 self.curve = old
-                self.save
+                self.save()
                 os.replace(STATE, STATE + ".imported")
                 log(f"curve imported from {STATE}")
-            bl1, bl2 = self.settings.get_value("curve").unpack
+            bl1, bl2 = self.settings.get_value("curve").unpack()
             self.curve = {"BL1": bl1, "BL2": bl2}
         log(f"curve: BL1={self.curve['BL1']:.4f} BL2={self.curve['BL2']:.4f}")
 
@@ -178,20 +178,20 @@ class AutoBrightness:
         self.enabled = settings.get_boolean("enabled")
         log(f"automatic brightness {'on' if self.enabled else 'off'}")
         if not self.enabled:
-            self.stop_ramp
+            self.stop_ramp()
             if self.commit_id:
                 GLib.source_remove(self.commit_id)
                 self.commit_id = 0
             self.frozen = False
             return
         self.hold_lux = None
-        self.read_backlight
+        self.read_backlight()
         self.ref = self.value
         if self.lux is not None:
             self.on_lux(self.lux)
 
     def on_curve_changed(self, settings, key):
-        bl1, bl2 = settings.get_value("curve").unpack
+        bl1, bl2 = settings.get_value("curve").unpack()
         if abs(bl1 - self.curve["BL1"]) < 1e-9 and abs(bl2 - self.curve["BL2"]) < 1e-9:
             return                 # our own save
         self.curve = {"BL1": bl1, "BL2": bl2}
@@ -212,49 +212,49 @@ class AutoBrightness:
         v = self.mutter.get_cached_property("Backlight")
         if v is None:
             return
-        serial, items = v.unpack
+        serial, items = v.unpack()
         self.serial = serial
         for it in items:
             if it.get("connector") == CONNECTOR:
                 self.bl_min, self.bl_max = it["min"], it["max"]
 
     @staticmethod
-    def read_hw:
+    def read_hw():
         try:
             with open(SYSFS + "/brightness") as f:
-                return int(f.read)
+                return int(f.read())
         except (OSError, ValueError):
             return None
 
     def read_backlight(self):
-        self.read_limits
-        v = self.read_hw
+        self.read_limits()
+        v = self.read_hw()
         if v is not None:
             self.value = v
         return self.value
 
     def is_ours(self, v):
-        now = time.monotonic
-        self.recent = {p: t for p, t in self.recent.items if now - t < OURS_WINDOW_S}
+        now = time.monotonic()
+        self.recent = {p: t for p, t in self.recent.items() if now - t < OURS_WINDOW_S}
         return any(abs(v - p) <= OURS_TOLERANCE for p in self.recent)
 
     def set_backlight(self, p):
         p = int(round(max(self.bl_min, min(p, self.bl_max))))
         if p == self.value:
             return
-        self.recent[p] = time.monotonic
+        self.recent[p] = time.monotonic()
         try:
             self.mutter.call_sync("SetBacklight", GLib.Variant("(usi)", (self.serial, CONNECTOR, p)),
                                   0, 1000, None)
             self.value = p
         except GLib.Error as e:
             log(f"SetBacklight: {e.message}")
-            self.read_backlight
+            self.read_backlight()
 
     def on_uevent(self, client, action, dev):
-        if action != "change" or dev.get_sysfs_path != os.path.realpath(SYSFS):
+        if action != "change" or dev.get_sysfs_path() != os.path.realpath(SYSFS):
             return
-        new = self.read_hw
+        new = self.read_hw()
         if new is None or self.is_ours(new):
             return
         old = self.value
@@ -265,13 +265,13 @@ class AutoBrightness:
             self.ref = new
             return
         # not ours: keys/slider (if the Shell's signal arrives shortly) or the Shell itself
-        self.stop_ramp
+        self.stop_ramp()
         if self.classify_id:
             GLib.source_remove(self.classify_id)
         self.classify_id = GLib.timeout_add(CLASSIFY_MS, self.classify_system, old, new)
 
     @staticmethod
-    def idle_brightness:
+    def idle_brightness():
         try:
             return Gio.Settings.new("org.gnome.settings-daemon.plugins.power").get_int("idle-brightness")
         except GLib.Error:
@@ -282,7 +282,7 @@ class AutoBrightness:
         self.classify_id = 0
         new = self.value
         # the Shell always dims to the same level: idle-brightness (30%) of the min..max scale
-        dim_p = self.bl_min + (self.bl_max - self.bl_min) * self.idle_brightness / 100
+        dim_p = self.bl_min + (self.bl_max - self.bl_min) * self.idle_brightness() / 100
         was = self.dimmed
         self.dimmed = not was and abs(new - dim_p) <= 3 and (self.ref is None or self.ref > new)
         what = "dimming: automatic control paused" if self.dimmed else ("dimming ended" if was else "adopted")
@@ -299,13 +299,13 @@ class AutoBrightness:
             GLib.source_remove(self.classify_id)
             self.classify_id = 0
         self.dimmed = False
-        self.user_changed
+        self.user_changed()
 
     def user_changed(self):
         if not self.enabled:
             return
-        self.stop_ramp
-        self.read_backlight
+        self.stop_ramp()
+        self.read_backlight()
         self.ref = self.value
         self.frozen = True
         self.user_lux = self.lux
@@ -316,7 +316,7 @@ class AutoBrightness:
     def commit(self):
         self.commit_id = 0
         self.frozen = False
-        self.read_backlight
+        self.read_backlight()
         if self.lux is None or self.value is None:
             return False
         self.ref = self.value
@@ -347,7 +347,7 @@ class AutoBrightness:
         bl1 = max(L_MIN, min(level - slope * lux, 1.0))
         bl2 = max(bl1, L_MIN, min(level + slope * (LUX2 - lux), 1.0))
         self.curve = {"BL1": bl1, "BL2": bl2}
-        self.save
+        self.save()
         log(f"correction at {lux:.0f} lux -> {self.value} ({level:.3f}, {mode} threshold): "
             f"BL1={self.curve['BL1']:.4f} BL2={self.curve['BL2']:.4f}")
         self.on_lux(self.lux)      # like macOS: unfreeze and read the sensor again right away
@@ -355,7 +355,7 @@ class AutoBrightness:
 
     # --- sensor and ramps ---
     def on_sensor_props(self, proxy, changed, invalidated):
-        if "LightLevel" in changed.keys:
+        if "LightLevel" in changed.keys():
             self.on_lux(changed["LightLevel"])
 
     def on_lux(self, lux):
@@ -385,14 +385,14 @@ class AutoBrightness:
             self.ramp_id = 0
 
     def start_ramp(self, target_level):
-        self.stop_ramp
+        self.stop_ramp()
         start_p = float(self.value)
         end_p = l_to_p(target_level)
         dur = RAMP_UP_S if end_p > start_p else RAMP_DOWN_S
-        t0 = time.monotonic
+        t0 = time.monotonic()
 
-        def step:
-            t = min((time.monotonic - t0) / dur, 1.0)
+        def step():
+            t = min((time.monotonic() - t0) / dur, 1.0)
             ease = 1 - (1 - t) ** 3            # fast at first, gentle at the end
             self.set_backlight(start_p + (end_p - start_p) * ease)
             if t >= 1.0:
@@ -404,16 +404,16 @@ class AutoBrightness:
         self.ramp_id = GLib.timeout_add(int(1000 / RAMP_HZ), step)
 
 
-def main:
-    loop = GLib.MainLoop
+def main():
+    loop = GLib.MainLoop()
     try:
-        AutoBrightness
+        AutoBrightness()
     except GLib.Error as e:
         log(f"startup failed: {e.message}")
         return 1
-    loop.run
+    loop.run()
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main)
+    sys.exit(main())

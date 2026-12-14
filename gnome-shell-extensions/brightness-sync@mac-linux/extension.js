@@ -2,7 +2,7 @@
 // MacBookPro11,5.
 //
 // GNOME Shell 50 and 51 (misc/brightnessManager.js, same _sync logic): when the backlight changes outside the Shell (mutter's
-// SetBacklight, i.e. mac-autobrightness), _sync updates the per-monitor scales but not the global scale.
+// SetBacklight, i.e. mac-autobrightness), _sync() updates the per-monitor scales but not the global scale.
 // The quick settings slider and the brightness keys work on the global scale: they keep the old value and
 // the first key press jumps back to it. Here, after an external change, the global scale follows the maximum
 // of the monitor scales, as the Shell does when a monitor scale changes, without an OSD and without
@@ -11,7 +11,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 export default class MbpBrightnessSync extends Extension {
-    enable {
+    enable() {
         const mgr = Main.brightnessManager;
         if (!mgr || typeof mgr._sync !== 'function')
             return;
@@ -19,10 +19,10 @@ export default class MbpBrightnessSync extends Extension {
         this._mgr = mgr;
 
         mgr._sync = function (...args) {
-            const scales = [...this._monitorScales.values];
+            const scales = [...this._monitorScales.values()];
             // external change: a backlight no longer has the value the Shell wrote
             const external = !this._inhibitUpdates && scales.some(s => {
-                const [b] = s._getBacklights;
+                const [b] = s._getBacklights();
                 return b && b.brightness !== s._currentBacklightBrightness;
             });
             origSync.apply(this, args);
@@ -41,7 +41,7 @@ export default class MbpBrightnessSync extends Extension {
         mgr._sync({showOSD: false});
     }
 
-    disable {
+    disable() {
         if (this._mgr)
             delete this._mgr._sync;     // back to the original method (prototype)
         this._mgr = null;
