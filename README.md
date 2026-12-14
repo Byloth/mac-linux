@@ -4,12 +4,12 @@ Everything it took to make Fedora behave properly on a **MacBookPro11,5** (Haswe
 CS4208 audio, BCM43602 Wi-Fi, Thunderbolt 2, FaceTime HD camera): each problem, its cause and the fix, as kernel
 patches, drivers and small services, with instructions to build all of it yourself.
 
-**Documentation: https://byloth.github.io/mac-fedora/**
+**Documentation: https://byloth.github.io/macbookpro11-5-linux/**
 
 > [!CAUTION]
 > This project changes the kernel, the boot path, firmware-controlled power switches and drivers of one specific
 > machine. It comes with **no warranty of any kind**; you act at your own risk. Keep a bootable fallback and
-> backups, and read [Risks and disclaimer](https://byloth.github.io/mac-fedora/guide/disclaimer) before running
+> backups, and read [Risks and disclaimer](https://byloth.github.io/macbookpro11-5-linux/guide/disclaimer) before running
 > anything. Developed and tested on a single MacBookPro11,5; the MacBookPro11,4 is untested.
 
 ## What is here
@@ -24,7 +24,7 @@ patches, drivers and small services, with instructions to build all of it yourse
 | `docs/` | The documentation site (VitePress) |
 
 The repository is being filled in: the documentation site lists what is published so far and the
-[roadmap](https://byloth.github.io/mac-fedora/roadmap) says what comes next.
+[roadmap](https://byloth.github.io/macbookpro11-5-linux/roadmap) says what comes next.
 
 ## What is not here
 
@@ -35,7 +35,7 @@ only your own Mac can provide, the documentation explains how to obtain it from 
 
 By the machine's owner working with Claude, an AI model made by Anthropic; commits say so with a
 `Co-Authored-By` trailer. See
-[How this was made](https://byloth.github.io/mac-fedora/guide/how-this-was-made).
+[How this was made](https://byloth.github.io/macbookpro11-5-linux/guide/how-this-was-made).
 
 ## Building the documentation
 
