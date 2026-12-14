@@ -21,6 +21,7 @@ drivers do not depend on the distribution.
 | Directory | Contents |
 | --- | --- |
 | `patches/` | Patches against named upstream versions: the kernel, mutter, GNOME Shell, GNOME Settings |
+| `packaging/` | Scripts that turn a distribution's source package plus the patches into a new source package (Fedora) |
 | `drivers/` | Out-of-tree drivers (the FaceTime HD camera) |
 | `services/` | Programs that run in the user's session or as system hooks |
 | `config/` | Static configuration: udev rules, initramfs options, package exclusions |

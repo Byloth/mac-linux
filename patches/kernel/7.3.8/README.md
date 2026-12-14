@@ -47,3 +47,8 @@ Areas, roughly: `0001`–`0004`, `0012`, `0015`, `0016`, `0024`–`0026`, `0028`
 the graphics switch, the panel link, framebuffer compression); `0005`, `0013`, `0014`, `0031` audio; `0006` the
 graphics switch and the backlight; `0007`, `0020`, `0021`, `0032` Wi-Fi; `0008`, `0011`, `0022` Bluetooth; `0009`,
 `0010`, `0027` suspend and resume; `0017`–`0019` battery; `0023` tracing; `0029`, `0030` Thunderbolt.
+
+## Extras
+
+[`extras/`](extras) holds what the author's own kernel build adds on top and that has nothing to do with the
+hardware (a scheduler patch). It is optional; see its README.

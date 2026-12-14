@@ -28,6 +28,7 @@ systems handle the same hardware. Where it is not known, the page says nothing a
 | Directory | Contents |
 | --- | --- |
 | `patches/` | Patches against named upstream versions: the kernel, mutter, GNOME Shell, GNOME Settings |
+| `packaging/` | Scripts that produce the patched source packages from the distribution's own (Fedora) |
 | `drivers/` | Out-of-tree drivers (the FaceTime HD camera) |
 | `services/` | Small programs that run in the user's session or as system hooks: speakers, microphone, brightness, keyboard backlight, standby |
 | `scripts/` | One script per job, each documented at its top; none of them installs "everything" |

@@ -31,6 +31,14 @@ export default defineConfig({
             { text: 'How this was made', link: '/guide/how-this-was-made' },
           ],
         },
+        {
+          text: 'Building it yourself',
+          items: [
+            { text: 'Overview', link: '/guide/build/' },
+            { text: 'The kernel', link: '/guide/build/kernel' },
+            { text: 'GNOME packages and TuneD', link: '/guide/build/gnome' },
+          ],
+        },
       ],
       '/models/': [
         {

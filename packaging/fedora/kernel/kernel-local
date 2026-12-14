@@ -1,0 +1,11 @@
+# Config changes on top of Fedora's, merged by the spec into every config (Source3001). Used by the default form of
+# make-srpm.sh only (not with PLAIN=1). Desktop choices in the manner of CachyOS; Fedora's config is kept otherwise.
+# BORE scheduler (patches/kernel/<version>/extras/0100): on by default in its Kconfig, stated here
+CONFIG_SCHED_BORE=y
+# Full preemption by default, as CachyOS (Fedora: lazy); still dynamic: preempt=lazy on the command line goes back
+CONFIG_PREEMPT=y
+# CONFIG_PREEMPT_LAZY is not set
+# BORE's minimum scheduling slice (its Kconfig default, 2 ms); Fedora's config check refuses unset options
+CONFIG_MIN_BASE_SLICE_NS=2000000
+# Clang-only lock context analysis (a developer warning, new with the Clang build); off as in Fedora's GCC kernel
+# CONFIG_WARN_CONTEXT_ANALYSIS is not set
