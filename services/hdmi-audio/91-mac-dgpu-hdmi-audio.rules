@@ -1,0 +1,5 @@
+# MacBookPro11,5: dGPU HDMI audio only while an external
+# display is connected. Runs on every DRM event of the dGPU (appearance at boot, plug/unplug)
+# and when snd_hda_intel binds to the HDMI audio function at boot.
+ACTION=="add|change", SUBSYSTEM=="drm", KERNEL=="card[0-9]*", DRIVERS=="amdgpu", RUN+="/usr/local/sbin/mac-dgpu-hdmi-audio.sh"
+ACTION=="bind", SUBSYSTEM=="pci", KERNEL=="0000:01:00.1", DRIVER=="snd_hda_intel", RUN+="/usr/local/sbin/mac-dgpu-hdmi-audio.sh"

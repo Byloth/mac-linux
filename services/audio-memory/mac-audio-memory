@@ -1,0 +1,190 @@
+#!/usr/bin/python3 -I
+"""MacBookPro11,5: remember, for each
+external display (identified by its EDID), whether the sound was sent to the display or kept on the computer, and
+bring that choice back when the display is connected again. When the display goes away the sound returns to the
+output that was in use on the computer (never to whatever WirePlumber falls back to).
+A display never seen before changes nothing: the sound stays where it is until the user picks the display once.
+User service: follows `pactl subscribe`; choices in ~/.local/state/mac-audio-memory.json."""
+import glob
+import json
+import os
+import subprocess
+import sys
+import time
+
+from gi.repository import GLib
+
+STATE = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"),
+                     "mac-audio-memory.json")
+ENV = dict(os.environ, LC_ALL="C")
+SPEAKERS = "mac_speakers"
+# a default change seen right after a display came or went, or after our own change, is not a user's choice
+SETTLE_S = 3
+DEBOUNCE_MS = 400
+
+
+def log(msg):
+    print(msg, file=sys.stderr, flush=True)
+
+
+def pactl(*args):
+    return subprocess.run(("pactl",) + args, env=ENV, capture_output=True, text=True, timeout=10).stdout
+
+
+def is_display_sink(name):
+    return ".hdmi-" in name
+
+
+def display_sinks():
+    return [f[1] for f in (l.split("\t") for l in pactl("list", "short", "sinks").splitlines())
+            if len(f) > 1 and is_display_sink(f[1])]
+
+
+def all_sinks():
+    return [f[1] for f in (l.split("\t") for l in pactl("list", "short", "sinks").splitlines()) if len(f) > 1]
+
+
+def displays():
+    """Connected external displays as {id: name}; the id is the EDID's vendor/product/serial/date."""
+    found = {}
+    for conn in glob.glob("/sys/class/drm/card*-*"):
+        if "-eDP-" in conn or "-LVDS-" in conn:
+            continue
+        try:
+            if open(conn + "/status").read().strip() != "connected":
+                continue
+            edid = open(conn + "/edid", "rb").read()
+        except OSError:
+            continue
+        if len(edid) < 128:
+            continue
+        name = ""
+        for off in range(54, 126, 18):
+            if edid[off:off + 3] == b"\0\0\0" and edid[off + 3] == 0xFC:
+                name = edid[off + 5:off + 18].split(b"\n")[0].decode("ascii", "replace").strip()
+        found[edid[8:18].hex()] = name or "display"
+    return found
+
+
+class Memory:
+    def __init__(self):
+        try:
+            self.saved = json.load(open(STATE))
+        except (OSError, ValueError):
+            self.saved = {}
+        self.saved.setdefault("displays", {})
+        self.context = None                 # id of the connected display(s) that have a sink, or None
+        self.sinks = None                   # the sinks seen at the last look
+        self.settle_until = 0
+        self.base = None                    # a default the system chose by itself: not to be stored as a choice
+        self.pending = 0
+        self.sub = subprocess.Popen(("pactl", "subscribe"), env=ENV, stdout=subprocess.PIPE, text=True, bufsize=1)
+        GLib.io_add_watch(self.sub.stdout, GLib.IO_IN | GLib.IO_HUP, self.on_event)
+        self.evaluate()
+
+    def save(self):
+        os.makedirs(os.path.dirname(STATE), exist_ok=True)
+        with open(STATE + ".tmp", "w") as f:
+            json.dump(self.saved, f, indent=1)
+        os.replace(STATE + ".tmp", STATE)
+
+    def on_event(self, source, cond):
+        line = source.readline()
+        if not line:
+            log("pactl subscribe ended")
+            sys.exit(1)
+        if (" on sink #" in line or " on server" in line or " on card #" in line) and not self.pending:
+            self.pending = GLib.timeout_add(DEBOUNCE_MS, self.evaluate)
+        return True
+
+    def set_default(self, sink, why):
+        self.settle_until = time.monotonic() + SETTLE_S
+        if pactl("get-default-sink").strip() == sink:
+            return
+        pactl("set-default-sink", sink)
+        log(f"{why}: output {sink}")
+
+    def evaluate(self):
+        self.pending = 0
+        dsinks = display_sinks()
+        default = pactl("get-default-sink").strip()
+        if not default or default == "auto_null":      # no real output yet (PipeWire is starting)
+            return False
+        if dsinks:
+            found = displays()
+            if not found:                   # the sink is there before the connector state: look again
+                self.pending = GLib.timeout_add(1000, self.evaluate)
+                return False
+            context = "+".join(sorted(found))
+        else:
+            context = None
+
+        if context != self.context:
+            old, self.context = self.context, context
+            self.settle_until = time.monotonic() + SETTLE_S
+            if context:
+                entry = self.saved["displays"].get(context)
+                name = ", ".join(sorted(found.values()))
+                if entry is None:
+                    log(f"{name} connected: no choice stored, the output stays as it is")
+                elif entry["output"] == "display":
+                    self.set_default(dsinks[0], f"{name} connected")
+                else:
+                    self.back_to_computer(f"{name} connected")
+            elif old:
+                self.back_to_computer("display disconnected")
+            # once things have settled, record where the sound is
+            GLib.timeout_add(SETTLE_S * 1000 + 200, self.evaluate)
+            return False
+
+        sinks = sorted(all_sinks())
+        if sinks != self.sinks:
+            # an output came or went (headphones, Bluetooth, a service restarting): the default that follows is the
+            # system's reaction, not a choice about the display
+            self.sinks = sinks
+            self.settle_until = time.monotonic() + SETTLE_S
+            GLib.timeout_add(SETTLE_S * 1000 + 200, self.rebase)
+        if time.monotonic() < self.settle_until:
+            return False
+        if context is None:
+            # the output in use on the computer: where to go back to when a display leaves
+            if self.saved.get("computer") != default:
+                self.saved["computer"] = default
+                self.save()
+            return False
+        choice = "display" if is_display_sink(default) else "computer"
+        entry = self.saved["displays"].get(context)
+        if default == self.base:            # still where the system put it
+            return False
+        self.base = None
+        if entry is None or entry["output"] != choice:
+            name = ", ".join(sorted(displays().values())) or "display"
+            self.saved["displays"][context] = {"name": name, "output": choice}
+            log(f"remembered for {name}: sound on the {choice}")
+        if choice == "computer":
+            self.saved["computer"] = default
+        self.save()
+        return False
+
+    def rebase(self):
+        """After the outputs changed: the default the system settled on is not a choice; only a later change is."""
+        if time.monotonic() >= self.settle_until:
+            self.base = pactl("get-default-sink").strip()
+        return False
+
+    def back_to_computer(self, why):
+        sinks = all_sinks()
+        want = self.saved.get("computer")
+        if want not in sinks or is_display_sink(want):
+            want = SPEAKERS if SPEAKERS in sinks else None
+        if want:
+            self.set_default(want, why)
+
+
+def main():
+    Memory()
+    GLib.MainLoop().run()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

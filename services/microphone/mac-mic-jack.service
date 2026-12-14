@@ -1,0 +1,12 @@
+[Unit]
+Description=MacBook microphone chain: follow the headset microphone
+After=mac-mic.service
+PartOf=mac-mic.service
+
+[Service]
+ExecStart=%h/.local/bin/mac-mic-jack
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=mac-mic.service

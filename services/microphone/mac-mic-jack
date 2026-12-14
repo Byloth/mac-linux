@@ -1,0 +1,75 @@
+#!/usr/bin/python3
+"""MacBook microphone chain: follow the headset microphone (the documentation (https://byloth.github.io/mac-linux/), "Headset microphone").
+
+The codec driver switches the capture to the headset microphone when a headset is plugged in (kernel patch 0031,
+"Mic Jack"). The chain of mac-mic.service starts with Apple's calibration equaliser for the INTERNAL capsules: its
+five cuts are wrong for any other microphone. This watcher sets them to 0 dB while "Mic Jack" is on and puts them
+back when it goes off (the high-pass, the low-pass and the noise reduction stay). User level, no sudo.
+"""
+import json, subprocess, sys, time
+
+CARD = "PCH"
+NODE = "mac_mic.eq_in"
+CUTS = {1: -2.86, 2: -2.99, 3: -2.86, 4: -2.86, 5: -3.25}     # eq{L,R}N "Gain" in files/mic/mac-mic.conf
+
+
+def run(*a):
+    return subprocess.run(a, capture_output=True, text=True)
+
+
+def log(m):
+    print(m, flush=True)
+
+
+def headset_mic():
+    return ": values=on" in run("amixer", "-c", CARD, "cget", "iface=CARD,name=Mic Jack").stdout
+
+
+def node_id():
+    try:
+        for o in json.loads(run("pw-dump").stdout or "[]"):
+            if o.get("info", {}).get("props", {}).get("node.name") == NODE:
+                return str(o["id"])
+    except ValueError:
+        pass
+    return None
+
+
+def apply(headset):
+    nid = node_id()
+    if not nid:
+        return False
+    params = []
+    for ch in "LR":
+        for n, gain in CUTS.items():
+            params += [f'"eq{ch}{n}:Gain"', "0.0" if headset else str(gain)]
+    r = run("pw-cli", "set-param", nid, "Props", "{ params = [ " + " ".join(params) + " ] }")
+    if r.returncode:
+        return False
+    main.nid = nid
+    log(f"input: {'headset microphone, calibration equaliser flat' if headset else 'internal microphone, calibration equaliser on'}")
+    return True
+
+
+def main():
+    state = None
+    ev = subprocess.Popen(["stdbuf", "-oL", "amixer", "-c", CARD, "events"], stdout=subprocess.PIPE, text=True)
+    import select
+    while True:
+        hs = headset_mic()
+        if hs != state and apply(hs):
+            state = hs
+        # a jack event, or once in a while (the chain may have been restarted: its node is new, its cuts are on)
+        r, _, _ = select.select([ev.stdout], [], [], 2.0 if state is None else 15.0)
+        if r:
+            line = ev.stdout.readline()
+            if not line:
+                sys.exit("amixer events ended")
+            time.sleep(0.2)
+        elif state is not None and node_id() != main.nid:
+            state = None
+
+
+main.nid = None
+if __name__ == "__main__":
+    main()

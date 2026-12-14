@@ -1,0 +1,13 @@
+[Unit]
+Description=Remember the sound output per external display (MacBookPro11,5)
+After=pipewire-pulse.service wireplumber.service mac-speakers.service
+Wants=pipewire-pulse.service
+PartOf=pipewire.service
+
+[Service]
+ExecStart=%h/.local/bin/mac-audio-memory
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=pipewire.service

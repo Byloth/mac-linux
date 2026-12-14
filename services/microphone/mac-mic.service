@@ -1,0 +1,18 @@
+[Unit]
+Description=MacBook internal microphone with noise reduction
+After=pipewire.service wireplumber.service
+PartOf=pipewire.service
+ConditionPathExists=%h/.config/pipewire/mac-mic.conf
+
+[Service]
+# +12 dB of codec gain (the default) clips a normal voice at video-call distance; macOS's level is ~24 dB lower
+ExecStartPre=-/usr/bin/amixer -q -c PCH sset Capture 0dB
+# headset microphone (kernel patch 0031): its own boost control, at the maximum (+30 dB over the minimum) a voice
+# comes out at about the level of the internal microphone; harmless without that patch
+ExecStartPre=-/usr/bin/amixer -q -c PCH sset 'Mic Boost' 3
+ExecStart=/usr/bin/pipewire -c %h/.config/pipewire/mac-mic.conf
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=pipewire.service

@@ -1,0 +1,16 @@
+[Unit]
+Description=MacBook speakers: macOS speaker processing and Music EQ presets (MacBookPro11,5)
+After=pipewire.service wireplumber.service pipewire-pulse.service
+Wants=wireplumber.service
+# stopped and restarted together with the PipeWire daemon: its sinks live there
+PartOf=pipewire.service
+
+[Service]
+ExecStart=%h/.local/bin/mac-speakers run
+Restart=on-failure
+RestartSec=3
+# exit code 1 = split_speakers off (stock kernel or option not set): nothing to do, do not restart
+RestartPreventExitStatus=1
+
+[Install]
+WantedBy=pipewire.service

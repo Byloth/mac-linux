@@ -1,0 +1,785 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""
+mac-speakers: macOS's built-in speaker processing for the MacBookPro11,5 on PipeWire, plus the Music app's equalizer
+presets.
+
+The four speakers are two stereo pairs on the CS4208: tweeters (DAC 0x03, PCM device 0, PipeWire's own analog-stereo
+sink) and woofers (DAC 0x04, PCM device 2 with our kernel's snd_hda_codec_cs420x split_speakers=1). The structure of
+the PipeWire side follows github.com/IgorChicherin/mbp11-3-sound (a combine-stream sink feeds both PCMs from one
+4-channel stream; the woofer PCM gets its own ALSA node on the same clock); the filters are Apple's.
+
+Signal path per channel (filter-chain sink "MacBook Speakers"):
+  Music preset (10 peaking bands, 32 Hz-16 kHz, + preamp) -> speaker equaliser, stage 0 (common) -> split:
+    tweeters: stage 5 (high-pass ~3 kHz) -> 8 -> 10 -> device 0
+    woofers:  stage 6 (low-pass ~3 kHz)             -> device 2
+The filters are the ones macOS applies on this machine (speakers-eq.json, per model). They are defined with
+alpha = sin(w0)*sinh(1/(2Q)); PipeWire's biquads use alpha = sin(w0)/(2Q), so Q is converted:
+Q_pw = 1/(2*sinh(1/(2*Q))). The shelves have a fixed slope 0.7071 (PipeWire takes it as Q).
+The dynamics follow macOS's on this machine too: a loudness compressor (stereo-linked AGC with a fixed +8 dB), a
+dynamic high shelf after it, a soft limiter on each output and a 2-sample woofer delay. The compressor
+("leveller") and the shelf ("dualband") can be switched off in the settings file.
+
+Outputs shown by GNOME, in this order: our sink "MacBook speakers / headphones" and our
+pass-through "Digital output (S/PDIF)" (the labels are in LABELS, English and Italian, chosen by the locale) (GNOME lists outputs in creation order, so both are created here, the
+speakers first; the S/PDIF PCM node itself is hidden too). A WirePlumber rule (51-mac-speakers.conf) runs the analog card without ACP (one node per PCM device) and
+hides PCM 0 (tweeters + headphone jack) and PCM 2 (woofers); this service keeps the ALSA mixer at 0 dB with the
+codec's auto-mute on, and both hidden nodes at 1.0. With headphones plugged in (or split_speakers off) the sink
+switches to plain mode: Music preset only, straight to PCM 0.
+
+Commands:
+  mac-speakers run                 build the chain and keep it running (systemd user service)
+  mac-speakers preset NAME|INDEX   switch the Music preset live (English or Italian name, or index); "none" = off
+  mac-speakers list                list the presets
+  mac-speakers show                current settings
+The preset is the GSettings key io.github.byloth.mac-linux.speakers preset (English name), set from GNOME
+Settings > Sound > Equalizer (our gnome-control-center patch) or by "mac-speakers preset"; the "enabled" key turns
+the equalizer off (Flat). Both are applied live.
+Other settings: ~/.config/mac-speakers/settings.json ({"preamp": 0.0, "agc_gain": 8.0, "leveller": true,
+"dualband": true}); without the
+schema, "preset" is kept there too.
+"""
+import json
+import math
+import os
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+os.environ["LC_ALL"] = "C"      # the output of pactl/amixer is parsed: untranslated
+DATA = os.environ.get("MBP_SPEAKERS_DATA", "/usr/local/share/mac-speakers")
+if not os.path.isdir(DATA):
+    DATA = os.path.expanduser("~/.local/share/mac-speakers")
+CONF_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "mac-speakers")
+SETTINGS = os.path.join(CONF_DIR, "settings.json")
+RUNTIME = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+GEN_CONF = os.path.join(RUNTIME, "mac-speakers.conf")
+CARD = "PCH"
+TWEETERS = "alsa_output.pci-0000_00_1b.0.playback.0.0"     # hw:PCH,0: tweeters + headphone jack (hidden, see 51-mac-speakers.conf)
+WOOFERS = "alsa_output.pci-0000_00_1b.0.playback.2.0"      # hw:PCH,2: woofers (hidden)
+QUAD = "mac_quad"
+SINK = "mac_speakers"
+SPDIF = "alsa_output.pci-0000_00_1b.0.playback.1.0"         # hw:PCH,1: S/PDIF (hidden)
+SPDIF_SINK = "mac_spdif"
+SPLIT = "/sys/module/snd_hda_codec_cs420x/parameters/split_speakers"
+PW_TYPES = {0: "bq_lowpass", 1: "bq_highpass", 2: "bq_bandpass", 3: "bq_notch", 4: "bq_peaking",
+            5: "bq_lowshelf", 6: "bq_highshelf"}
+PRESET_Q = 1.41          # graphic EQ bands one octave apart
+DEFAULTS = {"preset": "Small Speakers", "preamp": 0.0, "agc_gain": 8.0}
+WOOFER_DELAY_S = 2 / 48000   # as macOS does: woofers delayed by 0.051 ms (2 samples)
+
+
+# What GNOME shows for our outputs, by language (the session's locale); English for anything else.
+LABELS = {
+    "speakers":   {"en": "MacBook speakers",              "it": "Altoparlanti MacBook"},
+    "headphones": {"en": "Headphone output",              "it": "Uscita cuffie"},
+    "both":       {"en": "MacBook speakers / headphones", "it": "Altoparlanti / Cuffie MacBook"},
+    "spdif":      {"en": "Digital output (S/PDIF)",       "it": "Uscita digitale (S/PDIF)"},
+}
+
+
+def label(key):
+    lang = (os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.get("LANG") or "en")[:2].lower()
+    return LABELS[key].get(lang, LABELS[key]["en"])
+
+
+def log(msg):
+    print(msg, flush=True)
+
+
+def run(*cmd, check=False):
+    return subprocess.run(cmd, capture_output=True, text=True, check=check)
+
+
+def load_json(path):
+    with open(path) as f:
+        return json.load(f)
+
+
+SCHEMA = "io.github.byloth.mac-linux.speakers"
+_gsettings = []
+
+
+def gsettings():
+    """Gio.Settings for SCHEMA, or None if the schema (or PyGObject) is not installed"""
+    if not _gsettings:
+        g = None
+        try:
+            from gi.repository import Gio
+            src = Gio.SettingsSchemaSource.get_default()
+            if src and src.lookup(SCHEMA, True):
+                g = Gio.Settings.new(SCHEMA)
+        except ImportError:
+            pass
+        _gsettings.append(g)
+    return _gsettings[0]
+
+
+def settings():
+    s = dict(DEFAULTS)
+    try:
+        s.update(load_json(SETTINGS))
+    except (OSError, ValueError):
+        pass
+    g = gsettings()
+    if g:
+        s["preset"] = g.get_string("preset")
+        s["eq_enabled"] = g.get_boolean("enabled")
+    return s
+
+
+def active_preset(s):
+    """the preset the chain applies: Flat with the equalizer off"""
+    return s["preset"] if s.get("eq_enabled", True) else "Flat"
+
+
+def save_settings(s):
+    os.makedirs(CONF_DIR, exist_ok=True)
+    tmp = SETTINGS + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(s, f, indent=1)
+    os.replace(tmp, SETTINGS)
+
+
+def presets():
+    return load_json(os.path.join(DATA, "music-presets.json"))
+
+
+def find_preset(name, strict=True):
+    p = presets()
+    if name in (None, "", "none", "flat"):
+        return {"name_en": "none", "name_it": "nessuno", "preamp": 0.0, "gains": [0.0] * 10}, p
+    for e in p["presets"]:
+        if str(e["index"]) == str(name) or name.lower() in (e["name_en"].lower(), e["name_it"].lower()):
+            if e["name_en"]:
+                return e, p
+    if not strict:
+        log(f"unknown preset {name!r}: using Flat")
+        return find_preset("Flat")
+    raise SystemExit(f"unknown preset {name!r}; see: mac-speakers list")
+
+
+def q_pw(q_apple):
+    return 1.0 / (2.0 * math.sinh(1.0 / (2.0 * q_apple)))
+
+
+def apple_node(name, f):
+    t = f["type"]
+    q = 0.7071 if t in (5, 6) else q_pw(f["q"])
+    ctl = f'"Freq" = {f["freq"]:.2f} "Q" = {q:.4f}'
+    if t in (4, 5, 6):
+        ctl += f' "Gain" = {f["gain"]:.2f}'
+    return f'{{ type = builtin name = {name} label = {PW_TYPES[t]} control = {{ {ctl} }} }}'
+
+
+def chain(nodes, links, first_in, names):
+    """link a list of single-port nodes in order after first_in; returns the last output port"""
+    prev = first_in
+    for n in names:
+        links.append(f'{{ output = "{prev}" input = "{n}:In" }}')
+        prev = f"{n}:Out"
+    return prev
+
+
+def preset_nodes(nodes, ch, s, preset, freqs):
+    """Music preset: preamp (+ our preamp) and 10 peaking bands; names pre<ch>, ueq<ch><n> are set live by the preset command"""
+    gain = 10 ** ((preset["preamp"] + s["preamp"]) / 20)
+    nodes.append(f'{{ type = builtin name = pre{ch} label = linear control = {{ "Mult" = {gain:.5f} }} }}')
+    names = [f"pre{ch}"]
+    for i, (fq, g) in enumerate(zip(freqs, preset["gains"])):
+        n = f"ueq{ch}{i}"
+        nodes.append(f'{{ type = builtin name = {n} label = bq_peaking control = '
+                     f'{{ "Freq" = {fq} "Q" = {PRESET_Q} "Gain" = {g:.2f} }} }}')
+        names.append(n)
+    return names
+
+
+def soft_clip(nodes, links, src, tag):
+    """The soft limiter of each output (woofers, tweeters) with this machine's settings: below +6 dBFS a fixed soft clipper
+    y = x - x*|x|/4 (0 dBFS at x = 2); above it Apple adds gain reduction, here the input is clamped at +/-2.
+    |x| is sqrt(x*x): the builtins have no abs. Returns the output port."""
+    n = f"lim{tag}"
+    nodes.append(f'{{ type = builtin name = {n}c label = clamp control = {{ "Min" = -2.0 "Max" = 2.0 }} }}')
+    nodes.append(f'{{ type = builtin name = {n}sq label = mult }}')
+    nodes.append(f'{{ type = builtin name = {n}ab label = sqrt }}')
+    nodes.append(f'{{ type = builtin name = {n}xa label = mult }}')
+    nodes.append(f'{{ type = builtin name = {n}o label = mixer control = {{ "Gain 1" = 1.0 "Gain 2" = -0.25 }} }}')
+    links.extend([
+        f'{{ output = "{src}" input = "{n}c:In" }}',
+        f'{{ output = "{n}c:Out" input = "{n}sq:In 1" }}', f'{{ output = "{n}c:Out" input = "{n}sq:In 2" }}',
+        f'{{ output = "{n}sq:Out" input = "{n}ab:In" }}',
+        f'{{ output = "{n}c:Out" input = "{n}xa:In 1" }}', f'{{ output = "{n}ab:Out" input = "{n}xa:In 2" }}',
+        f'{{ output = "{n}c:Out" input = "{n}o:In 1" }}', f'{{ output = "{n}xa:Out" input = "{n}o:In 2" }}',
+    ])
+    return f"{n}o:Out"
+
+
+LV2_LOADER = "/usr/lib64/spa-0.2/filter-graph/libspa-filter-graph-plugin-lv2.so"
+LSP_DYNA = "/usr/lib64/lv2/lsp-plugins.lv2/dyna_processor_stereo.ttl"
+# The loudness compressor's static curve, as macOS has it on this machine, as (plugin input level, gain) in dB. Apple's
+# detector sees the input after the +8 dB pre-gain; LSP's side chain sees it before g_in, so these levels are Apple's
+# detector levels - 8 dB (measured: with detector levels the boost at -20 dBFS was 5 dB too high). Below the lowest
+# point the gain stays at +9.7 dB (Apple: falls to a 6.17 dB floor), above the highest it is 0 dB.
+LOUDNESS_POINTS = [(-68.0, 9.7), (-56.0, 11.1), (-33.0, 5.3), (-8.0, 0.0)]
+
+
+def leveller_ok():
+    return os.path.exists(LV2_LOADER) and os.path.exists(LSP_DYNA)
+
+
+LSP_MB = "/usr/lib64/lv2/lsp-plugins.lv2/mb_compressor_stereo.ttl"
+# The dynamic high shelf: high-band curve, 1.5:1 above -29.82 dB on Apple's
+# detector scale (dB re mean square - 0.691) with a +-6 dB knee and +2 dB offset. LSP's band detector with envelope
+# boost off reads 20 dB below that scale for a steady tone (measured:
+# with this threshold the static gain matches Apple's table within 0.1 dB from -50 to 0 dB, 1.5-10 kHz).
+DUALBAND_THRESHOLD_DB = -29.82 + 0.691 - 20.0
+
+
+def dualband_ok():
+    return os.path.exists(LV2_LOADER) and os.path.exists(LSP_MB)
+
+
+def dualband(nodes, links, src_l, src_r, pre_db):
+    """The dynamic high shelf (after the loudness compressor), at 800 Hz. Below 800 Hz
+    unity (the low band is not used on this machine); above, +2 dB on quiet content, compressing 1.5:1 above about
+    -30 dB, 20 ms RMS detector, attack 5 ms (Apple tau 4.5 ms), release 1 s. LSP Multiband Compressor in "modern" mode
+    (dynamic shelving filters, the audio is not split into bands, as in Apple's shelf cascade), one split at 800 Hz,
+    stereo-linked. pre_db: input gain (the +8 dB pre-gain when the leveller is off). Returns (left, right)."""
+    lin = lambda db: 10 ** (db / 20)
+    ctl = {"enabled": 1, "mode": 1, "envb": 0, "g_in": lin(pre_db), "g_out": 1.0, "ssplit": 0,
+           "cbe_1": 1, "sf_1": 800.0, **{f"cbe_{i}": 0 for i in range(2, 8)},
+           "ce_0": 0,
+           "ce_1": 1, "cm_1": 0, "scm_1": 1, "scr_1": 20.0, "scs_1": 0, "sla_1": 0.0,
+           "al_1": lin(DUALBAND_THRESHOLD_DB), "kn_1": lin(-6.0), "cr_1": 1.5, "mk_1": lin(2.0),
+           "at_1": 5.0, "rt_1": 1000.0, "rrl_1": 0.0}
+    c = " ".join(f'"{k}" = {v:.6g}' for k, v in ctl.items())
+    nodes.append(f'{{ type = lv2 name = dualband plugin = "http://lsp-plug.in/plugins/lv2/mb_compressor_stereo" '
+                 f'control = {{ {c} }} }}')
+    links.append(f'{{ output = "{src_l}" input = "dualband:in_l" }}')
+    links.append(f'{{ output = "{src_r}" input = "dualband:in_r" }}')
+    return "dualband:out_l", "dualband:out_r"
+
+
+def leveller(nodes, links, src_l, src_r, s):
+    """The loudness compressor (first stage of the chain, an AGC, stereo-linked) with LSP Dynamic Processor:
+    +8 dB pre-gain before detection, RMS detector (250 ms, LSP's maximum; Apple 400 ms) with a 150 Hz high-pass,
+    upward compression of quiet material toward -14.7 dB, attack 45 ms, release 2 s, 3 ms lookahead.
+    Returns the output ports (left, right)."""
+    lin = lambda db: 10 ** (db / 20)
+    ctl = {"enabled": 1, "g_in": lin(s["agc_gain"]), "g_out": 1.0, "ssplit": 0, "sct": 0, "scm": 1, "scs": 0,
+           "sla": 3.0, "scr": 250.0, "shpm": 1, "shpf": 150.0, "slpm": 0, "atd": 45.0, "rtd": 2000.0,
+           "hold": 0.0, "llr": 1.0, "hlr": 1.0, "omk": 1.0, "cdr": 0.0, "cwt": 1.0}
+    for i, (x, y) in enumerate(LOUDNESS_POINTS):
+        ctl.update({f"pe{i}": 1, f"tl{i}": lin(x), f"gl{i}": lin(x + y), f"kn{i}": lin(-6.0), f"ae{i}": 0, f"re{i}": 0})
+    c = " ".join(f'"{k}" = {v:.6g}' for k, v in ctl.items())
+    nodes.append(f'{{ type = lv2 name = agc plugin = "http://lsp-plug.in/plugins/lv2/dyna_processor_stereo" '
+                 f'control = {{ {c} }} }}')
+    links.append(f'{{ output = "{src_l}" input = "agc:in_l" }}')
+    links.append(f'{{ output = "{src_r}" input = "agc:in_r" }}')
+    return "agc:out_l", "agc:out_r"
+
+
+def gen_conf(s, mode):
+    """mode "speakers": Music preset + Apple's chain, tweeters and woofers through mac_quad;
+    mode "plain": Music preset only, straight to the analog sink (headphones, or split_speakers off)"""
+    eq = load_json(os.path.join(DATA, "speakers-eq.json"))
+    preset, p = find_preset(active_preset(s), strict=False)
+    freqs = p["band_frequencies_hz"]
+    nodes, links, outs, splits, taps = [], [], {}, {}, {}
+    for ch in ("L", "R"):
+        nodes.append(f'{{ type = builtin name = in{ch} label = copy }}')
+        names = preset_nodes(nodes, ch, s, preset, freqs)
+        if mode == "plain":
+            outs["pl" + ch] = chain(nodes, links, f"in{ch}:Out", names)
+            continue
+        # the signal after the Music preset alone: what headphones get (PCM 0 is also the headphone jack)
+        taps[ch] = chain(nodes, links, f"in{ch}:Out", names)
+        names = []
+        for i, f in enumerate(eq["common"][ch]):
+            n = f"c{ch}{i}"
+            nodes.append(apple_node(n, f))
+            names.append(n)
+        splits[ch] = chain(nodes, links, taps[ch], names)
+    agc = mode != "plain" and s.get("leveller", True) and leveller_ok()
+    if agc:
+        splits["L"], splits["R"] = leveller(nodes, links, splits["L"], splits["R"], s)
+    db = mode != "plain" and s.get("dualband", True) and dualband_ok()
+    if db:
+        # without the leveller, the fixed +8 dB pre-gain moves here, so dynamic high shelf sees the level Apple's does
+        splits["L"], splits["R"] = dualband(nodes, links, splits["L"], splits["R"], 0.0 if agc else s["agc_gain"])
+    for ch in ("L", "R") if mode != "plain" else ():
+        split = splits[ch]
+        for path, stages in (("tw", eq["tweeter"]), ("wf", eq["woofer"])):
+            names = []
+            for si, st in enumerate(stages):
+                for i, f in enumerate(st[ch]):
+                    n = f"{path}{ch}{si}x{i}"
+                    nodes.append(apple_node(n, f))
+                    names.append(n)
+            # without the leveller: only the fixed part of Apple's loudness compressor, its +8 dB pre-gain
+            mk = 1.0 if agc or db else 10 ** (s["agc_gain"] / 20)
+            nodes.append(f'{{ type = builtin name = {path}g{ch} label = linear control = {{ "Mult" = {mk:.5f} }} }}')
+            names.append(f"{path}g{ch}")
+            if path == "wf":
+                nodes.append(f'{{ type = builtin name = wfd{ch} label = delay config = {{ "max-delay" = 0.01 }} '
+                             f'control = {{ "Delay (s)" = {WOOFER_DELAY_S:.7f} }} }}')
+                names.append(f"wfd{ch}")
+            outs[path + ch] = soft_clip(nodes, links, chain(nodes, links, split, names), f"{path}{ch}")
+        # Output selector, switched live by set_route() when headphones are plugged or unplugged, so that the sink
+        # (and what is playing into it) survives the change: PCM 0 carries either the tweeter band or the plain
+        # signal; the woofer pair is silenced with headphones (the codec mutes the speaker pins anyway).
+        hp = headphones()
+        nodes.append(f'{{ type = builtin name = sel{ch} label = mixer control = '
+                     f'{{ "Gain 1" = {0.0 if hp else 1.0} "Gain 2" = {1.0 if hp else 0.0} }} }}')
+        links.append(f'{{ output = "{outs["tw" + ch]}" input = "sel{ch}:In 1" }}')
+        links.append(f'{{ output = "{taps[ch]}" input = "sel{ch}:In 2" }}')
+        nodes.append(f'{{ type = builtin name = wfm{ch} label = linear control = {{ "Mult" = {0.0 if hp else 1.0} }} }}')
+        links.append(f'{{ output = "{outs["wf" + ch]}" input = "wfm{ch}:In" }}')
+        outs["tw" + ch], outs["wf" + ch] = f"sel{ch}:Out", f"wfm{ch}:Out"
+    # GNOME's volume: taken away from the audio (it would attenuate the chain's input) and handed to two unlinked
+    # nodes, whose Mult then holds the slider position v (scale cubic); the service drives the codec from it
+    # (codec_volume), after the DSP, like macOS
+    for ch in ("L", "R"):
+        nodes.append(f'{{ type = builtin name = vol{ch} label = linear }}')
+    volumes = " ".join(f'{{ control = "vol{ch}:Mult" min = 0.0 max = 1.0 scale = cubic }}' for ch in ("L", "R"))
+    nl = "\n          "
+    if mode == "plain":
+        outputs = f'"{outs["plL"]}" "{outs["plR"]}"'
+        playback = f"""audio.position = [ FL FR ]
+        target.object = "{TWEETERS}\""""
+        quad = ""
+        desc = label("headphones") if headphones() else label("speakers")
+    else:
+        outputs = f'"{outs["twL"]}" "{outs["twR"]}" "{outs["wfL"]}" "{outs["wfR"]}"'
+        playback = f"""audio.position = [ FL FR RL RR ]
+        target.object = "{QUAD}\""""
+        # one name for both: the sink now stays up across a headphone change and its description cannot be changed
+        # while it runs (pw-cli set-param accepts it, the description shown does not change)
+        desc = label("both")
+        quad = f"""  {{ name = libpipewire-module-combine-stream
+    args = {{
+      combine.mode = sink
+      node.name = "{QUAD}"
+      node.description = "MacBook speakers 4ch (internal)"
+      combine.latency-compensate = false
+      combine.props = {{ audio.position = [ FL FR RL RR ] media.class = "Audio/Sink/Internal" node.pause-on-idle = false }}
+      stream.props = {{ stream.dont-remix = true node.pause-on-idle = false }}
+      stream.rules = [
+        {{ matches = [ {{ node.name = "{TWEETERS}" }} ]
+          actions = {{ create-stream = {{ combine.audio.position = [ FL FR ] audio.position = [ FL FR ] }} }} }}
+        {{ matches = [ {{ node.name = "{WOOFERS}" }} ]
+          actions = {{ create-stream = {{ combine.audio.position = [ RL RR ] audio.position = [ FL FR ] }} }} }}
+      ]
+    }}
+  }}
+"""
+    return f"""context.properties = {{ log.level = 2 }}
+context.spa-libs = {{
+  audio.convert.* = audioconvert/libspa-audioconvert
+  support.*       = support/libspa-support
+}}
+context.modules = [
+  {{ name = libpipewire-module-rt args = {{ }} flags = [ ifexists nofail ] }}
+  {{ name = libpipewire-module-protocol-native }}
+  {{ name = libpipewire-module-client-node }}
+  {{ name = libpipewire-module-adapter }}
+{quad}  {{ name = libpipewire-module-filter-chain
+    args = {{
+      node.description = "{desc}"
+      media.name = "{desc}"
+      filter.graph = {{
+        nodes = [
+          {nl.join(nodes)}
+        ]
+        links = [
+          {nl.join(links)}
+        ]
+        inputs  = [ "inL:In" "inR:In" ]
+        outputs = [ {outputs} ]
+        capture.volumes = [ {volumes} ]
+      }}
+      capture.props = {{
+        node.name = "{SINK}"
+        media.class = "Audio/Sink"
+        audio.position = [ FL FR ]
+        priority.session = 2000
+        device.icon-name = "audio-speakers"
+        # keep processing while the ALSA sinks are still running after the last stream has stopped: paused at once,
+        # the chain's output is cut mid-wave and clicks at every play/stop
+        node.pause-on-idle = false
+      }}
+      playback.props = {{
+        node.name = "{SINK}.out"
+        {playback}
+        stream.dont-remix = true
+        node.passive = true
+        node.pause-on-idle = false
+        # never routed anywhere else (HDMI, Bluetooth) if the codec sink is late or gone (idea from Omarchy)
+        node.dont-fallback = true
+        node.dont-move = true
+      }}
+    }}
+  }}
+  {{ name = libpipewire-module-loopback
+    args = {{
+      node.description = "{label('spdif')}"
+      capture.props = {{
+        node.name = "{SPDIF_SINK}"
+        media.class = "Audio/Sink"
+        audio.position = [ FL FR ]
+        device.icon-name = "audio-card"
+      }}
+      playback.props = {{
+        node.name = "{SPDIF_SINK}.out"
+        audio.position = [ FL FR ]
+        target.object = "{SPDIF}"
+        stream.dont-remix = true
+        node.passive = true
+        node.dont-fallback = true
+        node.dont-move = true
+      }}
+    }}
+  }}
+]
+"""
+
+
+def node_id(name):
+    out = run("pw-cli", "ls", "Node").stdout
+    nid = None
+    for line in out.splitlines():
+        m = re.match(r"\s*id (\d+),", line)
+        if m:
+            nid = m.group(1)
+        elif f'node.name = "{name}"' in line:
+            return nid
+    return None
+
+
+def split_on():
+    try:
+        return open(SPLIT).read().strip() == "Y" and os.path.isdir(f"/proc/asound/{CARD}/pcm2p")
+    except OSError:
+        return False
+
+
+def headphones():
+    """the headphone jack, read from ALSA (the analog sink is hidden from the pulse API)"""
+    # jack controls live on the CARD interface: without "iface=CARD" amixer (alsa-utils 1.2.16) does not find the
+    # element, the answer was always "no headphones", and the headphones got the tweeters' band only
+    out = run("amixer", "-c", CARD, "cget", "iface=CARD,name=Headphone Jack").stdout
+    return ": values=on" in out
+
+
+def alsa_mixer():
+    """no ACP: nothing sets mixer paths on jack events. Outputs at 0 dB, codec auto-mute on (headphones mute both
+    speaker pairs), S/PDIF on; Master follows our sink's volume (codec_volume)"""
+    for c in ("Headphone", "Speaker", "Bass Speaker", "PCM"):
+        run("amixer", "-q", "-c", CARD, "sset", c, "100%", "unmute")
+    run("amixer", "-q", "-c", CARD, "sset", "Auto-Mute Mode", "Enabled")
+    run("amixer", "-q", "-c", CARD, "sset", "IEC958", "unmute")
+    codec_volume(force=True)
+
+
+_codec = {"value": None, "lock": threading.Lock()}
+
+
+def codec_volume(force=False):
+    """GNOME's volume as macOS applies it (measured there): in the codec, after the DSP, with
+    value = round(127 * sqrt(v)) on the 0..127 = -63.5..0 dB DAC scale (v = slider position 0..1, the PulseAudio
+    percentage), muted at 0 or when the sink is muted. The chain's input is left at 1.0 (capture.volumes)."""
+    vol = run("pactl", "get-sink-volume", SINK).stdout
+    mute = run("pactl", "get-sink-mute", SINK).stdout
+    m = re.search(r"(\d+)%", vol)
+    if not m:
+        return
+    v = min(1.0, int(m.group(1)) / 100)
+    value = 0 if v <= 0 or "yes" in mute else round(127 * math.sqrt(v))
+    with _codec["lock"]:
+        if value == _codec["value"] and not force:
+            return
+        _codec["value"] = value
+        if value:
+            run("amixer", "-q", "-c", CARD, "sset", "Master", str(value), "unmute")
+        else:
+            run("amixer", "-q", "-c", CARD, "sset", "Master", "0", "mute")
+
+
+def watch_volume():
+    """follow volume and mute changes of our sink (pactl subscribe), in a thread"""
+    while True:
+        p = subprocess.Popen(["pactl", "subscribe"], stdout=subprocess.PIPE, text=True)
+        for line in p.stdout:
+            if "on sink #" in line and "change" in line:
+                codec_volume()
+        p.wait()
+        time.sleep(1)
+
+
+def unity_volume(name):
+    """hardware sinks stay at 0 dB: the volume is set on our sink only (tweeters and woofers stay in proportion)"""
+    nid = node_id(name)
+    if nid:
+        run("wpctl", "set-volume", nid, "1.0")
+        run("wpctl", "set-mute", nid, "0")
+
+
+def eq_for_output(output):
+    """The equalizer switch and preset in GSettings (what Settings > Sound shows) belong to the output in use: the
+    speakers have theirs (on, "Small Speakers" by default), every other output its own, OFF by default. When the
+    output changes, the values of the one being left are remembered in settings.json and those of the new one are
+    put in GSettings."""
+    g = gsettings()
+    if not g:
+        return
+    try:
+        s = load_json(SETTINGS)
+    except (OSError, ValueError):
+        s = {}
+    cur = s.get("eq_output", "speakers")
+    if cur == output:
+        return
+    per = s.get("eq_by_output", {})
+    per[cur] = {"enabled": g.get_boolean("enabled"), "preset": g.get_string("preset")}
+    new = per.get(output) or ({"enabled": True, "preset": DEFAULTS["preset"]} if output == "speakers"
+                              else {"enabled": False, "preset": "Flat"})
+    g.set_boolean("enabled", new["enabled"])
+    g.set_string("preset", new["preset"])
+    g.sync()
+    s["eq_by_output"], s["eq_output"] = per, output
+    save_settings(s)
+    log(f"equalizer settings of {output}: {'on' if new['enabled'] else 'off'}, preset {new['preset']!r}")
+
+
+def volume_for_output(output):
+    """Speakers and headphones share our sink but not its volume: the level of the output being left is remembered
+    in settings.json and the one of the new output is set (headphones start at 40 %)."""
+    try:
+        s = load_json(SETTINGS)
+    except (OSError, ValueError):
+        s = {}
+    cur = s.get("vol_output", "speakers")
+    if cur == output:
+        return
+    m = re.search(r"(\d+)%", run("pactl", "get-sink-volume", SINK).stdout)
+    per = s.get("vol_by_output", {})
+    if m:
+        per[cur] = int(m.group(1))
+    new = per.get(output, 40 if output == "headphones" else (int(m.group(1)) if m else 50))
+    run("pactl", "set-sink-volume", SINK, f"{new}%")
+    s["vol_by_output"], s["vol_output"] = per, output
+    save_settings(s)
+    log(f"volume of {output}: {new} %")
+
+
+def set_route(hp):
+    """switch the running speaker chain between the speakers and the headphone jack (see gen_conf)"""
+    nid = node_id(SINK)
+    if not nid:
+        return
+    params = []
+    for ch in ("L", "R"):
+        params += [f'"sel{ch}:Gain 1"', "0.0" if hp else "1.0", f'"sel{ch}:Gain 2"', "1.0" if hp else "0.0",
+                   f'"wfm{ch}:Mult"', "0.0" if hp else "1.0"]
+    run("pw-cli", "set-param", nid, "Props", "{ params = [ " + " ".join(params) + " ] }")
+
+
+def pause_players():
+    """ask every media player to pause (MPRIS), as macOS does when the headphones are pulled out"""
+    try:
+        from gi.repository import Gio, GLib
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        names = bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ListNames",
+                              None, GLib.VariantType("(as)"), Gio.DBusCallFlags.NONE, 1000, None).unpack()[0]
+        for n in names:
+            if n.startswith("org.mpris.MediaPlayer2."):
+                try:
+                    bus.call_sync(n, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Pause", None, None,
+                                  Gio.DBusCallFlags.NONE, 500, None)
+                except GLib.Error:
+                    pass
+    except Exception as e:          # no PyGObject, no session bus: playback simply goes on
+        log(f"players not paused: {e}")
+
+
+_jack = threading.Event()
+
+
+JACK_OUT_CONFIRM = 0       # seconds an unplugged jack has to stay so before it is acted upon (0: at once)
+
+
+def watch_jack():
+    """wake the main loop as soon as the codec reports a jack change (the loop also polls once a second)"""
+    while True:
+        try:
+            p = subprocess.Popen(["stdbuf", "-oL", "amixer", "-c", CARD, "events"], stdout=subprocess.PIPE, text=True)
+            for line in p.stdout:
+                if "Jack" in line:
+                    _jack.set()
+        except OSError:
+            return
+        time.sleep(5)
+
+
+def cmd_run():
+    s = settings()
+    old = {}
+    try:
+        old = load_json(SETTINGS)
+    except (OSError, ValueError):
+        pass
+    if gsettings() and "preset" in old:           # the preset moved from settings.json to GSettings
+        gsettings().set_string("preset", old["preset"])
+        gsettings().sync()
+        s["preset"] = old["preset"]
+    save_settings({k: v for k, v in s.items() if k not in ("preset", "eq_enabled") or not gsettings()})
+    for _ in range(120):          # WirePlumber's PCM 0 node (and PCM 2 with the split)
+        if node_id(TWEETERS) and (not split_on() or node_id(WOOFERS)):
+            break
+        time.sleep(0.5)
+    state = {"pw": None, "mode": None, "preset": None, "hp": None}
+
+    def start(mode):
+        eq_for_output("headphones" if headphones() else "speakers")
+        was = run("pactl", "get-default-sink").stdout.strip()
+        if state["pw"]:
+            state["pw"].terminate()
+            state["pw"].wait()
+        with open(GEN_CONF, "w") as f:
+            f.write(gen_conf(settings(), mode))
+        alsa_mixer()
+        unity_volume(TWEETERS)
+        unity_volume(WOOFERS)
+        unity_volume(SPDIF)
+        state["pw"], state["mode"] = subprocess.Popen(["pipewire", "-c", GEN_CONF]), mode
+        state["hp"] = headphones()
+        for _ in range(40):
+            if node_id(SINK):
+                break
+            time.sleep(0.25)
+        # take the default back only if it was ours (our sink is recreated here) or there is none: another output
+        # the user chose, e.g. an external display, keeps it
+        if was == SINK or run("pactl", "get-default-sink").stdout.strip() in ("", "auto_null"):
+            run("pactl", "set-default-sink", SINK)
+        time.sleep(0.5)             # after WirePlumber has restored the sink's stored volume
+        volume_for_output("headphones" if headphones() else "speakers")
+        log(f"{mode} mode, preset {settings()['preset']!r}, leveller {'on' if mode == 'speakers' and settings().get('leveller', True) and leveller_ok() else 'off'}, "
+            f"dualband {'on' if mode == 'speakers' and settings().get('dualband', True) and dualband_ok() else 'off'}")
+
+    def cleanup(*_):
+        if state["pw"]:
+            state["pw"].terminate()
+        sys.exit(0)
+
+    threading.Thread(target=watch_volume, daemon=True).start()
+    threading.Thread(target=watch_jack, daemon=True).start()
+    signal.signal(signal.SIGTERM, cleanup)
+    signal.signal(signal.SIGINT, cleanup)
+    if not split_on():
+        log("split_speakers is off: plain mode only (the analog sink feeds both speaker pairs)")
+    tick = 0
+    while True:
+        tick += 1
+        jack = _jack.is_set()
+        _jack.clear()
+        if tick % 4 == 1 or jack:   # mode (split) and headphones once a second or on a jack event; the preset key
+            # four times a second. With the speaker split the chain stays up across a headphone change.
+            want = "speakers" if split_on() else "plain"
+            hp = headphones()
+            if state["hp"] and not hp:
+                # A plug going in can make the jack's contact bounce (seen: in, out for 80 ms to 1 s, in again):
+                # that is not somebody pulling the headphones out, and must not pause the players. Believe an
+                # "out" only if it lasts.
+                if JACK_OUT_CONFIRM:
+                    time.sleep(JACK_OUT_CONFIRM)
+                hp = headphones()
+            if state["mode"] == want == "speakers" and hp != state["hp"] and state["pw"] and state["pw"].poll() is None:
+                # plugging in: the music goes on in the headphones; pulling out: pause first, so that nothing
+                # comes out of the speakers unasked
+                if not hp:
+                    pause_players()
+                eq_for_output("headphones" if hp else "speakers")
+                volume_for_output("headphones" if hp else "speakers")   # before the route: no jump in level
+                set_route(hp)
+                state["hp"] = hp
+                log(f"output: {'headphones' if hp else 'speakers'}")
+            elif want == "plain" and hp != state["hp"] and state["mode"] == "plain":
+                state["mode"] = None    # no split: the plain chain is rebuilt for its description and settings
+        # our PipeWire client survives a restart of the PipeWire daemon (logout and login again within the user
+        # manager's lifetime) but its modules are dead then: no sink of ours = start it again
+        lost = tick % 8 == 1 and state["pw"] and state["pw"].poll() is None and not node_id(SINK)
+        if lost:
+            log("our sink is gone (PipeWire restarted?): starting again")
+        if want != state["mode"] or state["pw"].poll() is not None or lost:
+            start(want)
+            state["preset"] = active_preset(settings())
+        cur = settings()
+        if active_preset(cur) != state["preset"]:
+            state["preset"] = active_preset(cur)
+            try:
+                apply_preset(cur)
+            except SystemExit as e:
+                log(str(e))
+        _jack.wait(0.25)
+
+
+def cmd_preset(name):
+    preset, p = find_preset(name)
+    s = settings()
+    off = preset["name_en"] == "none"
+    g = gsettings()
+    if g:                    # "none" turns the equalizer off and keeps the chosen preset, like the switch in Settings
+        if off:
+            g.set_boolean("enabled", False)
+        else:
+            g.set_string("preset", preset["name_en"])
+            g.set_boolean("enabled", True)
+        g.sync()
+        log(("equalizer off" if off else f"preset {preset['name_en']}") + " saved: the running service applies it")
+        return 0
+    s["preset"] = "Flat" if off else preset["name_en"]
+    save_settings(s)
+    return apply_preset(s)
+
+
+def apply_preset(s):
+    """set the Music preset of the running chain live (pre<ch>:Mult, ueq<ch><n>:Gain)"""
+    preset, p = find_preset(active_preset(s), strict=False)
+    nid = node_id(SINK)
+    if not nid:
+        log(f"preset saved ({preset['name_en']}); the chain is not running")
+        return 0
+    params = []
+    gain = 10 ** ((preset["preamp"] + s["preamp"]) / 20)
+    for ch in ("L", "R"):
+        params += [f'"pre{ch}:Mult"', f"{gain:.5f}"]
+        params += [x for i, g in enumerate(preset["gains"]) for x in (f'"ueq{ch}{i}:Gain"', f"{g:.2f}")]
+    r = run("pw-cli", "set-param", nid, "Props", "{ params = [ " + " ".join(params) + " ] }")
+    log(f"preset {preset['name_en']} ({preset['name_it']})" + ("" if r.returncode == 0 else f": {r.stderr.strip()}"))
+    return r.returncode
+
+
+def main():
+    a = sys.argv[1:]
+    if a[:1] == ["run"]:
+        return cmd_run()
+    if a[:1] == ["preset"] and len(a) == 2:
+        return cmd_preset(a[1])
+    if a[:1] == ["list"]:
+        for e in presets()["presets"]:
+            if e["name_en"]:
+                log(f'{e["index"]:2d}  {e["name_en"]:15s} {e["name_it"]}')
+        return 0
+    if a[:1] == ["show"]:
+        log(json.dumps(settings()))
+        log(f"split_speakers: {'on' if split_on() else 'off'}   chain: {'running' if node_id(SINK) else 'stopped'}")
+        return 0
+    print(__doc__)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
