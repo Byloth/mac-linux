@@ -23,6 +23,7 @@ drivers do not depend on the distribution.
 | `patches/` | Patches against named upstream versions: the kernel, mutter, GNOME Shell, GNOME Settings |
 | `drivers/` | Out-of-tree drivers (the FaceTime HD camera) |
 | `services/` | Programs that run in the user's session or as system hooks |
+| `config/` | Static configuration: udev rules, initramfs options, package exclusions |
 | `gnome-shell-extensions/` | Small GNOME Shell extensions that go with the services |
 | `settings/` | The GSettings schema the services share |
 | `scripts/` | One script per job, documented at its top; nothing installs "everything" |

@@ -1,0 +1,11 @@
+# MacBookPro11,5: the panel is wired to the Intel iGPU.
+# Without this tag mutter (GDM and the user session) picked the AMD dGPU as primary GPU
+# ("selected primary from builtin panel presence": both have an eDP connector) and crashed
+# when the dGPU was powered off. The dGPU stays available as a secondary GPU (DRI_PRIME,
+# external outputs).
+ACTION=="add|change", SUBSYSTEM=="drm", KERNEL=="card[0-9]*", DRIVERS=="i915", TAG+="mutter-device-preferred-primary"
+# The AMD dGPU (R9 M370X, Cape Verde, 1002:6821) drives the external outputs as mutter's secondary GPU. With KMS
+# modifiers mutter 51 cannot create its buffers there ("gbm_bo_create failed for secondary GPU"), falls back and
+# every page flip is refused (amdgpu: "Failed to pin framebuffer: -EINVAL"): no picture on an external display.
+# Same switch mutter's own 61-mutter.rules uses for some Intel GPUs.
+ACTION=="add|change", SUBSYSTEM=="drm", KERNEL=="card[0-9]*", DRIVERS=="amdgpu", ATTRS{vendor}=="0x1002", ATTRS{device}=="0x6821", TAG+="mutter-device-disable-kms-modifiers"

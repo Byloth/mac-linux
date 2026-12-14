@@ -1,0 +1,13 @@
+#!/bin/sh
+# MacBookPro11,5: macOS clears the EFI variable
+# that makes the firmware start with the panel on the Intel GPU. The kernel then moves the panel by itself
+# (apple-gmux boot_igd), but every boot would start on the AMD GPU. Write the variable back: it takes effect
+# from the next boot. Run by mac-gpu-prefs.service only when the variable is missing.
+V=/sys/firmware/efi/efivars/gpu-power-prefs-fa4ce28d-b62f-4c99-9cc3-6815686e30f9
+[ -e "$V" ] && exit 0
+# 4 bytes of attributes (non-volatile, boot service, runtime) + value 1 = integrated GPU
+if printf '\007\000\000\000\001\000\000\000' > "$V"; then
+  echo "gpu-power-prefs was missing (cleared by macOS): written again, the firmware uses the Intel GPU from the next boot"
+else
+  echo "gpu-power-prefs is missing and could not be written"; exit 1
+fi

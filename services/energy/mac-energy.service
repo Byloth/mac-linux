@@ -1,0 +1,13 @@
+[Unit]
+Description=Battery history and per-app energy use (MacBookPro11,5)
+After=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/mac-energy
+# also after a clean exit: the session bus is restarted at every logout and the service leaves when it loses its name
+Restart=always
+RestartSec=10
+Nice=10
+
+[Install]
+WantedBy=default.target

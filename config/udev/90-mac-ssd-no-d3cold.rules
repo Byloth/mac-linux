@@ -1,0 +1,4 @@
+# MacBookPro11,5: keep the Samsung AHCI SSD (144d:a801) on the PEG2 port (00:01.2) out of D3cold, so
+# Linux does not power off the port on suspend and does not run Apple's ACPI _PS3/_PS0 methods
+# (~0.9 s of waits on suspend and ~1.1 s on resume). See the documentation (https://byloth.github.io/mac-linux/)
+ACTION=="add", SUBSYSTEM=="pci", ATTR{vendor}=="0x144d", ATTR{device}=="0xa801", ATTR{d3cold_allowed}="0"

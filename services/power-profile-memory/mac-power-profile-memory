@@ -1,0 +1,103 @@
+#!/usr/bin/python3 -I
+"""MacBookPro11,5: remember the last power
+profile chosen on battery and the last one chosen on AC, and bring it back when the power source changes (and at
+login). tuned-ppd alone keeps one profile for both sources.
+User service: talks to UPower (OnBattery) and to the power profiles daemon (tuned-ppd, ActiveProfile) on the system
+bus; the user's choice is stored in ~/.local/state/mac-power-profile-memory.json."""
+import json
+import os
+import sys
+import time
+
+from gi.repository import Gio, GLib
+
+STATE = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"),
+                     "mac-power-profile-memory.json")
+PP_NAME, PP_PATH, PP_IFACE = ("org.freedesktop.UPower.PowerProfiles", "/org/freedesktop/UPower/PowerProfiles",
+                              "org.freedesktop.UPower.PowerProfiles")
+# a profile change seen right after a power source change may be the daemon's own reaction: not a user choice
+SETTLE_S = 3
+
+
+def log(msg):
+    print(msg, file=sys.stderr, flush=True)
+
+
+class Memory:
+    def __init__(self):
+        self.bus = Gio.bus_get_sync(Gio.BusType.SYSTEM)
+        self.upower = Gio.DBusProxy.new_sync(self.bus, 0, None, "org.freedesktop.UPower", "/org/freedesktop/UPower",
+                                             "org.freedesktop.UPower")
+        self.pp = Gio.DBusProxy.new_sync(self.bus, 0, None, PP_NAME, PP_PATH, PP_IFACE)
+        try:
+            self.saved = json.load(open(STATE))
+        except (OSError, ValueError):
+            self.saved = {}
+        self.source = self.current_source()
+        self.settle_until = 0
+        self.upower.connect("g-properties-changed", self.upower_changed)
+        self.pp.connect("g-properties-changed", self.pp_changed)
+        self.restore("login")
+
+    def current_source(self):
+        v = self.upower.get_cached_property("OnBattery")
+        return "battery" if v is not None and v.unpack() else "ac"
+
+    def active(self):
+        v = self.pp.get_cached_property("ActiveProfile")
+        return v.unpack() if v is not None else None
+
+    def save(self):
+        os.makedirs(os.path.dirname(STATE), exist_ok=True)
+        tmp = STATE + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(self.saved, f)
+        os.replace(tmp, STATE)
+
+    def restore(self, why):
+        want = self.saved.get(self.source)
+        if not want:
+            # nothing chosen yet on this source: start remembering the current one
+            if self.active():
+                self.saved[self.source] = self.active()
+                self.save()
+            return
+        if want == self.active():
+            return
+        try:
+            self.bus.call_sync(PP_NAME, PP_PATH, "org.freedesktop.DBus.Properties", "Set",
+                               GLib.Variant("(ssv)", (PP_IFACE, "ActiveProfile", GLib.Variant("s", want))),
+                               None, 0, 5000, None)
+            log(f"{why}: on {self.source}, profile {want}")
+        except GLib.Error as e:
+            log(f"{why}: could not set profile {want}: {e.message}")
+
+    def upower_changed(self, proxy, changed, invalidated):
+        src = self.current_source()
+        if src == self.source:
+            return
+        self.source = src
+        self.settle_until = time.monotonic() + SETTLE_S
+        self.restore("power source changed")
+
+    def pp_changed(self, proxy, changed, invalidated):
+        if "ActiveProfile" not in changed.keys() or time.monotonic() < self.settle_until:
+            return
+        prof = self.active()
+        if prof and self.saved.get(self.source) != prof:
+            self.saved[self.source] = prof
+            self.save()
+            log(f"remembered {prof} for {self.source}")
+
+
+def main():
+    try:
+        Memory()
+    except GLib.Error as e:
+        log(f"cannot start: {e.message}")
+        return 1
+    GLib.MainLoop().run()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

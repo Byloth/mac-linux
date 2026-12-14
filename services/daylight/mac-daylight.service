@@ -1,0 +1,12 @@
+[Unit]
+Description=Day/night wallpaper and dark style following sunrise and sunset (MacBookPro11,5)
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/mac-daylight run
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=graphical-session.target

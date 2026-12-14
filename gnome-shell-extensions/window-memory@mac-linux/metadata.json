@@ -1,0 +1,8 @@
+{
+  "uuid": "window-memory@mac-linux",
+  "name": "Window memory (mac-linux)",
+  "description": "Remembers where each window was (monitor, position, size) for every arrangement of displays, and puts the windows back when that arrangement returns, e.g. when an external display is connected again. Mutter alone only moves a window back to its monitor, at a position scaled from wherever it had been pushed meanwhile.",
+  "shell-version": ["51"],
+  "session-modes": ["user"],
+  "version": 1
+}

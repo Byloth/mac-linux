@@ -1,0 +1,11 @@
+[Unit]
+Description=Remember the power profile per power source (MacBookPro11,5)
+After=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/mac-power-profile-memory
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

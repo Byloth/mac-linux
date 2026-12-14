@@ -1,0 +1,31 @@
+#!/bin/sh
+# MacBookPro11,5: run 8 s after
+# each resume by mac-wifi-check-sleep.sh. Asks the BCM43602 firmware for something trivial (iw dev ... info: channel
+# and tx power, which go to the firmware); if the request times out (brcmf_msgbuf_query_dcmd: Timeout), the firmware
+# hung without the trap/assert flag that kernel patch 0007 checks, and only a driver reload brings it back:
+# reload brcmfmac (NetworkManager reconnects by itself).
+for d in /sys/class/net/*; do
+  [ "$(basename "$(readlink -f "$d/device/driver" 2>/dev/null)")" = brcmfmac ] && IF=$(basename "$d") && break
+done
+[ -n "$IF" ] || { echo "no brcmfmac interface"; exit 0; }
+t0=$(date +%s)
+timeout 15 iw dev "$IF" info >/dev/null 2>&1
+if journalctl -k --since "@$t0" -o cat | grep -q "brcmf_msgbuf_query_dcmd: Timeout"; then
+  echo "Wi-Fi firmware not answering after resume: reloading brcmfmac"
+  # the unload can lose a race with NetworkManager (Omarchy PR #10332): take the link down first, retry once, and log
+  # a failure instead of ending silently
+  ip link set "$IF" down 2>/dev/null
+  for try in 1 2; do
+    modprobe -r brcmfmac_wcc brcmfmac && break
+    echo "brcmfmac unload failed (try $try)"; sleep 2
+  done
+  if lsmod | grep -q '^brcmfmac '; then
+    echo "brcmfmac still loaded: Wi-Fi left as it is"
+  else
+    sleep 1
+    modprobe brcmfmac && echo "brcmfmac reloaded" || echo "brcmfmac reload FAILED"
+  fi
+else
+  echo "Wi-Fi firmware answering"
+fi
+exit 0

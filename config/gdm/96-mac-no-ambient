@@ -1,0 +1,5 @@
+# MacBookPro11,5: no GNOME automatic brightness on the login
+# screen. Brightness stays at the fixed firmware/splash level until login; after that
+# mac-autobrightness handles it in the user session.
+[org/gnome/settings-daemon/plugins/power]
+ambient-enabled=false

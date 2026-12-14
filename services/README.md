@@ -11,9 +11,14 @@ service does, what it needs, and how to install and remove it by hand. None of t
 | [`microphone`](microphone) | Internal microphone with calibration and noise reduction; follows a headset microphone | user service |
 | [`audio-memory`](audio-memory) | Remembers per external display where the sound goes | user service |
 | [`hdmi-audio`](hdmi-audio) | The discrete GPU's audio device only while a display is connected | udev rule |
+| [`daylight`](daylight) | Wallpaper and dark style follow the real sunrise and sunset | user service |
+| [`energy`](energy) | Battery history and energy use per application | user service |
+| [`power-profile-memory`](power-profile-memory) | One power profile for battery, one for external power | user service |
+| [`gpu-prefs`](gpu-prefs) | Keeps the firmware starting on the integrated GPU | system service |
+| [`wifi-check`](wifi-check) | Reloads the Wi-Fi driver if its firmware hung during a resume | sleep hook |
 | [`standby`](standby) | Suspend turns into hibernation after a while on battery | system (replaces what suspend runs) |
 
-More are being added. Labels in other languages: [`translations/`](translations). Services that are tuned to one model say so, and keep that model's data under
+Static configuration (udev rules, initramfs options) is in [`config/`](../config). Labels in other languages: [`translations/`](translations). Services that are tuned to one model say so, and keep that model's data under
 [`models/`](../models).
 
 Settings shared by the services live in one GSettings schema, in [`settings/`](../settings).

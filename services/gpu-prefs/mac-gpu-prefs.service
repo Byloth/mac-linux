@@ -1,0 +1,11 @@
+[Unit]
+Description=Restore the firmware's integrated-GPU preference when macOS has cleared it
+After=sys-firmware-efi-efivars.mount
+ConditionPathExists=!/sys/firmware/efi/efivars/gpu-power-prefs-fa4ce28d-b62f-4c99-9cc3-6815686e30f9
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/mac-gpu-prefs
+
+[Install]
+WantedBy=multi-user.target

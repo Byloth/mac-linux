@@ -1,0 +1,5 @@
+# MacBookPro11,5: systemd-backlight@backlight:gmux_backlight.service is masked
+# on purpose (so that the panel keeps the firmware's brightness at boot). 99-systemd.rules
+# still asks for it on every event of the device, and systemd logs "Failed to enqueue SYSTEMD_WANTS job … is masked"
+# each time the brightness changes. Do not ask for it. Must sort after 99-systemd.rules.
+SUBSYSTEM=="backlight", KERNEL=="gmux_backlight", ENV{SYSTEMD_WANTS}=""

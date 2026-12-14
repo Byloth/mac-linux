@@ -1,0 +1,240 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""
+mac-energy: battery history and per-app energy use, like macOS's and Android's battery pages (MacBookPro11,5).
+See the documentation (https://byloth.github.io/mac-linux/), "Battery usage".
+
+- Battery level: every 60 s the percentage and state from UPower's display device (also on AC), for the chart.
+- Energy per app, on battery only (UPower OnBattery: the battery's own state flickers to "discharging" near full
+  charge on AC, with meaningless rates), every 30 s: the measured discharge power (UPower EnergyRate, W) times the
+  interval is the energy used. It is split in two:
+  - a base part (panel, idle platform): the 10th percentile of the discharge power seen in the last 24 h of
+    battery use, a stand-in for "nothing running";
+  - the rest, divided among the apps in proportion to the CPU time they used in the interval. Apps are the
+    systemd units GNOME starts them in (app-<launcher>-<AppID>-<n>.scope, dbus-:1.x-<AppID>@n.service), so child
+    processes count for their app; GNOME Shell (session.slice) and everything else (system services, kernel) are
+    two more entries.
+  This is an estimate, as on macOS and Android, but built on measured power and measured CPU time.
+- Storage: ~/.local/state/mac-energy/energy.db (SQLite), per-hour buckets, kept 10 days.
+- The Settings page (our gnome-control-center patch, Power > Battery Usage) reads it through D-Bus, on the session
+  bus as io.github.byloth.MacLinux.Energy, object /io/github/byloth/MacLinux/Energy, same interface name:
+    GetLevels(t since) -> a(tdb)   (unix time, percentage, on AC) from since on, one per minute while running
+    GetUsage(t since) -> a(sdd)    (app, Wh, CPU s) summed over the hours from the one containing since;
+                                   app is an application ID, or "org.gnome.Shell", "system", "base" (see below)
+"""
+import os
+import re
+import sqlite3
+import sys
+import time
+
+import gi
+from gi.repository import Gio, GLib
+
+ENERGY_INTERVAL_S = 30
+LEVEL_INTERVAL_S = 60
+KEEP_S = 10 * 86400
+BASE_PERCENTILE = 0.10
+UID = os.getuid()
+USER_CG = f"/sys/fs/cgroup/user.slice/user-{UID}.slice/user@{UID}.service"
+STATE = os.path.join(os.environ.get("XDG_STATE_HOME", os.path.expanduser("~/.local/state")), "mac-energy")
+APP_RE = re.compile(r"^app-(?:[a-z0-9_]+-)?(?P<id>[A-Za-z_][\w.-]*?)(?:-\d+\.scope|@[^.]*\.service|\.service)$")
+DBUS_RE = re.compile(r"^dbus-:[\d.]+-(?P<id>[\w.-]+?)@\d+\.service$")
+SHELL = "org.gnome.Shell"
+SYSTEM = "system"
+BASE = "base"           # panel and idle platform
+BUS_NAME = "io.github.byloth.MacLinux.Energy"
+OBJECT_PATH = "/io/github/byloth/MacLinux/Energy"
+INTROSPECTION = f"""
+<node>
+  <interface name="{BUS_NAME}">
+    <method name="GetLevels">
+      <arg direction="in" type="t" name="since"/>
+      <arg direction="out" type="a(tdb)" name="levels"/>
+    </method>
+    <method name="GetUsage">
+      <arg direction="in" type="t" name="since"/>
+      <arg direction="out" type="a(sdd)" name="usage"/>
+    </method>
+  </interface>
+</node>
+"""
+
+
+def log(msg):
+    print(msg, flush=True)
+
+
+def cpu_usec(path):
+    try:
+        with open(os.path.join(path, "cpu.stat")) as f:
+            for line in f:
+                if line.startswith("usage_usec "):
+                    return int(line.split()[1])
+    except OSError:
+        pass
+    return None
+
+
+def total_busy_usec():
+    with open("/proc/stat") as f:
+        v = [int(x) for x in f.readline().split()[1:]]
+    hz = os.sysconf("SC_CLK_TCK")
+    idle = v[3] + v[4]
+    return (sum(v[:8]) - idle) * 1_000_000 // hz
+
+
+def unescape(name):
+    return re.sub(r"\\x([0-9a-f]{2})", lambda m: chr(int(m.group(1), 16)), name)
+
+
+def app_cgroups():
+    """{app id: CPU µs} for the units in the user's app.slice (and background.slice)."""
+    res = {}
+    for sl in ("app.slice", "background.slice"):
+        base = os.path.join(USER_CG, sl)
+        try:
+            names = os.listdir(base)
+        except OSError:
+            continue
+        for n in names:
+            m = APP_RE.match(unescape(n)) or DBUS_RE.match(n)
+            if not m:
+                continue
+            u = cpu_usec(os.path.join(base, n))
+            if u is not None:
+                aid = m.group("id")
+                res[aid] = res.get(aid, 0) + u
+    return res
+
+
+class Energy:
+    def __init__(self):
+        os.makedirs(STATE, exist_ok=True)
+        self.db = sqlite3.connect(os.path.join(STATE, "energy.db"))
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS level (ts INTEGER PRIMARY KEY, pct REAL, charging INTEGER);
+            CREATE TABLE IF NOT EXISTS power (ts INTEGER PRIMARY KEY, watts REAL);
+            CREATE TABLE IF NOT EXISTS usage (hour INTEGER, app TEXT, wh REAL, cpu_s REAL,
+                                              PRIMARY KEY (hour, app));
+        """)
+        self.upower = Gio.DBusProxy.new_for_bus_sync(
+            Gio.BusType.SYSTEM, 0, None, "org.freedesktop.UPower",
+            "/org/freedesktop/UPower/devices/DisplayDevice", "org.freedesktop.UPower.Device", None)
+        self.daemon = Gio.DBusProxy.new_for_bus_sync(
+            Gio.BusType.SYSTEM, 0, None, "org.freedesktop.UPower", "/org/freedesktop/UPower",
+            "org.freedesktop.UPower", None)
+        self.prev = None        # (monotonic s, {app: µs}, shell µs, busy µs)
+        self.snapshot()
+        GLib.timeout_add_seconds(ENERGY_INTERVAL_S, self.energy_tick)
+        GLib.timeout_add_seconds(LEVEL_INTERVAL_S, self.level_tick)
+        GLib.timeout_add_seconds(3600, self.cleanup)
+        self.level_tick()
+        self.cleanup()
+
+    def prop(self, name):
+        v = self.upower.get_cached_property(name)
+        return v.unpack() if v is not None else None
+
+    def on_battery(self):
+        v = self.daemon.get_cached_property("OnBattery")
+        return bool(v.unpack()) if v is not None else False
+
+    def snapshot(self):
+        self.prev = (time.monotonic(), app_cgroups(), cpu_usec(os.path.join(USER_CG, "session.slice")) or 0,
+                     total_busy_usec())
+
+    def level_tick(self):
+        pct = self.prop("Percentage")
+        if pct is not None:
+            self.db.execute("INSERT OR REPLACE INTO level VALUES (?, ?, ?)",
+                            (int(time.time()), pct, int(not self.on_battery())))
+            self.db.commit()
+        return True
+
+    def base_watts(self):
+        rows = [r[0] for r in self.db.execute(
+            "SELECT watts FROM power WHERE ts > ? ORDER BY watts", (int(time.time()) - 86400,))]
+        return rows[int(len(rows) * BASE_PERCENTILE)] if len(rows) >= 10 else None
+
+    def energy_tick(self):
+        t0, apps0, shell0, busy0 = self.prev
+        self.snapshot()
+        t1, apps1, shell1, busy1 = self.prev
+        if not self.on_battery():
+            return True
+        watts = self.prop("EnergyRate") or 0.0
+        dt = t1 - t0
+        if watts <= 0 or dt <= 0 or dt > 3 * ENERGY_INTERVAL_S:     # no reading, or after a suspend
+            return True
+        now = int(time.time())
+        self.db.execute("INSERT OR REPLACE INTO power VALUES (?, ?)", (now, watts))
+        wh = watts * dt / 3600
+        base = self.base_watts()
+        base_wh = min(wh, base * dt / 3600) if base is not None else 0.0
+        cpu = {a: (u - apps0.get(a, u)) / 1e6 for a, u in apps1.items()}
+        cpu = {a: s for a, s in cpu.items() if s > 0}
+        cpu[SHELL] = max(0.0, (shell1 - shell0) / 1e6)
+        busy = max(0.0, (busy1 - busy0) / 1e6)
+        cpu[SYSTEM] = max(0.0, busy - sum(cpu.values()))
+        total = sum(cpu.values())
+        hour = now - now % 3600
+        rows = [(hour, BASE, base_wh if total > 0 else wh, 0.0)]
+        if total > 0:
+            rows += [(hour, a, (wh - base_wh) * s / total, s) for a, s in cpu.items() if s > 0]
+        self.db.executemany("""INSERT INTO usage VALUES (?, ?, ?, ?) ON CONFLICT (hour, app)
+                               DO UPDATE SET wh = wh + excluded.wh, cpu_s = cpu_s + excluded.cpu_s""", rows)
+        self.db.commit()
+        return True
+
+    def cleanup(self):
+        old = int(time.time()) - KEEP_S
+        for table, col in (("level", "ts"), ("power", "ts"), ("usage", "hour")):
+            self.db.execute(f"DELETE FROM {table} WHERE {col} < ?", (old,))
+        self.db.commit()
+        return True
+
+    # D-Bus API for the Settings page
+    def get_levels(self, since):
+        return [(t, p, bool(ac)) for t, p, ac in self.db.execute(
+            "SELECT ts, pct, charging FROM level WHERE ts >= ? ORDER BY ts", (since,))]
+
+    def get_usage(self, since):
+        return list(self.db.execute(
+            "SELECT app, SUM(wh), SUM(cpu_s) FROM usage WHERE hour >= ? GROUP BY app ORDER BY 2 DESC",
+            (since - since % 3600,)))
+
+    def method_call(self, conn, sender, path, iface, method, params, invocation):
+        try:
+            since = params.unpack()[0]
+            if method == "GetLevels":
+                invocation.return_value(GLib.Variant("(a(tdb))", (self.get_levels(since),)))
+            elif method == "GetUsage":
+                invocation.return_value(GLib.Variant("(a(sdd))", (self.get_usage(since),)))
+            else:
+                invocation.return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", method)
+        except (sqlite3.Error, OverflowError) as e:
+            invocation.return_dbus_error(f"{BUS_NAME}.Error.Failed", str(e))
+
+    def export(self):
+        info = Gio.DBusNodeInfo.new_for_xml(INTROSPECTION).interfaces[0]
+
+        def acquired(conn, name):
+            conn.register_object(OBJECT_PATH, info, self.method_call, None, None)
+
+        Gio.bus_own_name(Gio.BusType.SESSION, BUS_NAME, Gio.BusNameOwnerFlags.NONE, acquired, None,
+                         lambda conn, name: log(f"lost the bus name {name}"))
+
+
+def main():
+    try:
+        Energy().export()
+    except (GLib.Error, sqlite3.Error) as e:
+        log(f"startup failed: {e}")
+        return 1
+    GLib.MainLoop().run()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

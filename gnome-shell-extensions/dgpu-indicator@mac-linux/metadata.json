@@ -1,0 +1,8 @@
+{
+  "uuid": "dgpu-indicator@mac-linux",
+  "name": "Discrete GPU indicator (mac-linux)",
+  "description": "Shows a chip icon in the top bar while the AMD GPU (dGPU) is powered on, and a quick settings entry (always shown, highlighted while it is on) listing the apps that use it, with temperature, clocks and video memory. Read-only: it never wakes or switches the GPU.",
+  "shell-version": ["50", "51"],
+  "session-modes": ["user"],
+  "version": 1
+}

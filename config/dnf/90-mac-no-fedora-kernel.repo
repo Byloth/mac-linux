@@ -1,0 +1,15 @@
+# The kernel, mutter, GNOME Shell, GNOME Settings (gnome-control-center) and TuneD on this machine are our own
+# builds, with the patch sets of the mac-linux project (release suffix .macN; prebuilt in the COPR project
+# byloth/mac-linux, or built at home from the same patches). Fedora's builds of the same packages are excluded
+# here, so that an update never replaces a patched package with an unpatched one, and never makes an unpatched
+# kernel the default boot entry. Everything else updates normally, including kernel-tools and kernel-headers.
+# When Fedora moves to a new version of one of these packages, ours has to be rebuilt for it first.
+# Installed as /etc/dnf/repos.override.d/90-mac-no-fedora-kernel.repo; remove the file to go back to Fedora's.
+[fedora]
+excludepkgs=kernel,kernel-core,kernel-modules,kernel-modules-core,kernel-modules-extra,kernel-modules-internal,kernel-devel,kernel-devel-matched,kernel-uki-virt,kernel-uki-virt-addons,gnome-control-center,gnome-control-center-filesystem,mutter,mutter-common,mutter-devel,mutter-tests,gnome-shell,gnome-shell-common,tuned,tuned-ppd,tuned-gtk,tuned-utils,tuned-utils-systemtap,tuned-profiles-*
+
+[updates]
+excludepkgs=kernel,kernel-core,kernel-modules,kernel-modules-core,kernel-modules-extra,kernel-modules-internal,kernel-devel,kernel-devel-matched,kernel-uki-virt,kernel-uki-virt-addons,gnome-control-center,gnome-control-center-filesystem,mutter,mutter-common,mutter-devel,mutter-tests,gnome-shell,gnome-shell-common,tuned,tuned-ppd,tuned-gtk,tuned-utils,tuned-utils-systemtap,tuned-profiles-*
+
+[updates-testing]
+excludepkgs=kernel,kernel-core,kernel-modules,kernel-modules-core,kernel-modules-extra,kernel-modules-internal,kernel-devel,kernel-devel-matched,kernel-uki-virt,kernel-uki-virt-addons,gnome-control-center,gnome-control-center-filesystem,mutter,mutter-common,mutter-devel,mutter-tests,gnome-shell,gnome-shell-common,tuned,tuned-ppd,tuned-gtk,tuned-utils,tuned-utils-systemtap,tuned-profiles-*

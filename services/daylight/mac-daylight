@@ -1,0 +1,429 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""
+mac-daylight: a day/night wallpaper and dark style that follow the real sunrise and sunset.
+MacBookPro11,5.
+
+- Wallpaper: a GNOME slideshow (XML) for today, regenerated every day: night image until dawn starts, a cross-fade
+  to the day image until sunrise, day until sunset, a cross-fade to the night image until dusk ends, then night.
+  Dawn starts and dusk ends when the sun is `twilight_angle` degrees below the horizon (default -12: nautical
+  twilight, when the sky is dark). Both picture-uri and picture-uri-dark point to it.
+- Style: light has priority. Dark (color-scheme prefer-dark) only in full night: from the end of the evening fade to
+  the start of the morning fade. Applied when that boundary is crossed (and at start, after a suspend and when
+  switched on), so a manual change holds until the next boundary.
+- On/off: GSettings io.github.byloth.mac-linux.daylight enabled (GNOME Settings > Appearance > Style, "Automatic
+  Switch", our gnome-control-center patch). Off: the wallpaper's light and dark images as usual, style untouched.
+- Location: the coordinates GNOME stores for Night Light (org.gnome.settings-daemon.plugins.color
+  night-light-last-coordinates, updated by GNOME when location services are on), read again on every tick; or fixed
+  ones with "location": "manual", "latitude", "longitude" in the settings file. Sun times are computed locally
+  (sunrise equation, about a minute of accuracy). No network.
+- The slideshow is written as ~/.local/share/backgrounds/daylight-YYYYMMDD.xml, so GNOME Settings lists it among
+  the custom backgrounds (our patch lets that list show slideshows), selected; removing it there (its "x") goes back
+  to the plain wallpaper, and the style keeps following the sun (picking a wallpaper, or switching off and on,
+  brings the slideshow back).
+- A wallpaper picked in Settings is adopted: its light and dark images become day and night. A wallpaper that is
+  itself a slideshow (XML) is left alone, and only the style follows the sun.
+- D-Bus (session bus io.github.byloth.MacLinux.Daylight, object /io/github/byloth/MacLinux/Daylight, same
+  interface): GetTimes() -> (ttttt) dawn start, sunrise, sunset, dusk end of today and the next dawn start (unix
+  time); signal Changed() when they change. Used by the Settings row for its subtitle.
+Settings file (state and advanced options): ~/.config/mac-daylight/settings.json
+  {"day": "<image>", "night": "<image>", "twilight_angle": -12, "style": true, "location": "auto"}
+Usage: mac-daylight run | mac-daylight show [YYYY-MM-DD]
+"""
+import datetime as dt
+import glob
+import json
+import math
+import os
+import sys
+
+from gi.repository import Gio, GLib
+
+CONF = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "mac-daylight",
+                    "settings.json")
+# the user's own wallpapers folder: GNOME Settings lists its files under the custom backgrounds (our patch lets it
+# list slideshows too), so the daily slideshow shows up there, selected, and can be removed with its "x"
+OUT = os.path.join(os.environ.get("XDG_DATA_HOME", os.path.expanduser("~/.local/share")), "backgrounds")
+PREFIX = "daylight-"
+LEGACY_OUT = os.path.join(OUT, "mac-daylight")           # first version's folder
+SCHEMA = "io.github.byloth.mac-linux.daylight"
+SUNRISE_ANGLE = -0.833          # upper limb on the horizon, with refraction
+TICK_S = 30
+BUS_NAME = "io.github.byloth.MacLinux.Daylight"
+OBJECT_PATH = "/io/github/byloth/MacLinux/Daylight"
+INTROSPECTION = f"""
+<node>
+  <interface name="{BUS_NAME}">
+    <method name="GetTimes">
+      <arg direction="out" type="t" name="dawn_start"/>
+      <arg direction="out" type="t" name="sunrise"/>
+      <arg direction="out" type="t" name="sunset"/>
+      <arg direction="out" type="t" name="dusk_end"/>
+      <arg direction="out" type="t" name="next_dawn_start"/>
+    </method>
+    <signal name="Changed"/>
+  </interface>
+</node>
+"""
+
+
+def log(msg):
+    print(msg, flush=True)
+
+
+# ---- sun ----
+
+def sun_times(date, lat, lon, angle):
+    """(morning, evening) local datetimes when the sun is at `angle` degrees, or None in polar day/night"""
+    jd = dt.datetime(date.year, date.month, date.day, 12).toordinal() + 1721424.5
+    n = math.ceil(jd - 2451545.0 + 0.0008)
+    j_star = n - lon / 360.0
+    m = math.radians((357.5291 + 0.98560028 * j_star) % 360)
+    c = 1.9148 * math.sin(m) + 0.0200 * math.sin(2 * m) + 0.0003 * math.sin(3 * m)
+    lam = math.radians((math.degrees(m) + c + 180 + 102.9372) % 360)
+    j_transit = 2451545.0 + j_star + 0.0053 * math.sin(m) - 0.0069 * math.sin(2 * lam)
+    decl = math.asin(math.sin(lam) * math.sin(math.radians(23.4397)))
+    phi = math.radians(lat)
+    cos_w = (math.sin(math.radians(angle)) - math.sin(phi) * math.sin(decl)) / (math.cos(phi) * math.cos(decl))
+    if abs(cos_w) > 1:
+        return None
+    w = math.degrees(math.acos(cos_w))
+
+    def local(j):
+        utc = dt.datetime(2000, 1, 1, 12, tzinfo=dt.timezone.utc) + dt.timedelta(days=j - 2451545.0)
+        return utc.astimezone().replace(microsecond=0)
+
+    return local(j_transit - w / 360), local(j_transit + w / 360)
+
+
+def coordinates(s):
+    if s.get("location") == "manual":
+        return float(s["latitude"]), float(s["longitude"])
+    lat, lon = Gio.Settings.new("org.gnome.settings-daemon.plugins.color").get_value(
+        "night-light-last-coordinates").unpack()
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):      # never set: (91, 181)
+        raise ValueError("GNOME has no location yet (turn on location services, or set \"location\": \"manual\", "
+                         f"\"latitude\", \"longitude\" in {CONF})")
+    return round(lat, 4), round(lon, 4)
+
+
+def schedule(date, s):
+    """dawn start, sunrise, sunset, dusk end for a date (local, aware)"""
+    lat, lon = coordinates(s)
+    twi = sun_times(date, lat, lon, s["twilight_angle"])
+    sun = sun_times(date, lat, lon, SUNRISE_ANGLE)
+    if not sun or not twi:
+        raise ValueError(f"no sunrise/twilight on {date} at {lat}, {lon}")
+    return {"dawn_start": twi[0], "sunrise": sun[0], "sunset": sun[1], "dusk_end": twi[1]}
+
+
+# ---- settings ----
+
+def ours(uri):
+    """the path of one of our daily slideshows, or None"""
+    path = Gio.File.new_for_uri(uri).get_path() if uri else None
+    if (path and os.path.dirname(path) in (OUT, LEGACY_OUT) and os.path.basename(path).startswith(PREFIX)
+            and path.endswith(".xml")):
+        return path
+    return None
+
+
+def background():
+    return Gio.Settings.new("org.gnome.desktop.background")
+
+
+def daylight_settings():
+    src = Gio.SettingsSchemaSource.get_default()
+    return Gio.Settings.new(SCHEMA) if src and src.lookup(SCHEMA, True) else None
+
+
+def save_settings(s):
+    os.makedirs(os.path.dirname(CONF), exist_ok=True)
+    tmp = CONF + ".tmp"
+    json.dump(s, open(tmp, "w"), indent=2)
+    os.replace(tmp, CONF)
+
+
+def load_settings():
+    try:
+        s = json.load(open(CONF))
+    except (OSError, ValueError):
+        s = {}
+    changed = False
+    if "location" not in s:
+        # the first version stored GNOME's coordinates once: follow GNOME from now on
+        s.pop("latitude", None)
+        s.pop("longitude", None)
+        s["location"] = "auto"
+        changed = True
+    if "day" not in s or "night" not in s:
+        bg = background()
+        day, night = bg.get_string("picture-uri"), bg.get_string("picture-uri-dark")
+        if ours(day):
+            raise ValueError(f"day/night images unknown: set them in {CONF}")
+        s["day"] = Gio.File.new_for_uri(day).get_path()
+        s["night"] = Gio.File.new_for_uri(night or day).get_path()
+        changed = True
+    for k, v in (("twilight_angle", -12), ("style", True), ("wallpaper", True)):
+        if k not in s:
+            s[k] = v
+            changed = True
+    if changed:
+        save_settings(s)
+    return s
+
+
+# ---- wallpaper ----
+
+def adopt_user_wallpaper(s):
+    """the user picked another wallpaper: its light/dark images become day/night (True if the settings changed)"""
+    bg = background()
+    day_uri, night_uri = bg.get_string("picture-uri"), bg.get_string("picture-uri-dark")
+    if ours(day_uri):
+        return False
+    day = Gio.File.new_for_uri(day_uri).get_path()
+    night = Gio.File.new_for_uri(night_uri or day_uri).get_path()
+    if s.get("adopted") == [day, night] and not s.get("wallpaper", True):
+        return False                       # an XML wallpaper already seen and left alone
+    s["adopted"] = [day, night]
+    if day and night and not day.endswith(".xml") and not night.endswith(".xml"):
+        s["day"], s["night"] = day, night
+        s["wallpaper"] = True
+        log(f"new wallpaper picked: day {day}, night {night}")
+    else:
+        s["wallpaper"] = False
+        log(f"wallpaper {day_uri} is a slideshow itself: left alone, only the style follows the sun")
+    save_settings(s)
+    return True
+
+
+def slideshow(date, s, sch):
+    """GNOME slideshow XML for one day starting at local midnight; GNOME repeats it, we rewrite it daily"""
+    midnight = dt.datetime(date.year, date.month, date.day).astimezone()
+    next_midnight = dt.datetime.combine(date + dt.timedelta(days=1), dt.time()).astimezone()
+    parts = [
+        ("static", s["night"], None, sch["dawn_start"] - midnight),
+        ("transition", s["night"], s["day"], sch["sunrise"] - sch["dawn_start"]),
+        ("static", s["day"], None, sch["sunset"] - sch["sunrise"]),
+        ("transition", s["day"], s["night"], sch["dusk_end"] - sch["sunset"]),
+        ("static", s["night"], None, next_midnight - sch["dusk_end"]),
+    ]
+    xml = [f"<!-- mac-daylight, {date}: dawn {sch['dawn_start']:%H:%M}, sunrise {sch['sunrise']:%H:%M}, "
+           f"sunset {sch['sunset']:%H:%M}, dusk {sch['dusk_end']:%H:%M} -->",
+           "<background>", "  <starttime>",
+           f"    <year>{date.year}</year><month>{date.month:02d}</month><day>{date.day:02d}</day>",
+           "    <hour>0</hour><minute>00</minute><second>00</second>", "  </starttime>"]
+    for kind, a, b, length in parts:
+        secs = max(1.0, length.total_seconds())
+        if kind == "static":
+            xml += ["  <static>", f"    <duration>{secs:.1f}</duration>", f"    <file>{a}</file>", "  </static>"]
+        else:
+            xml += ['  <transition type="overlay">', f"    <duration>{secs:.1f}</duration>",
+                    f"    <from>{a}</from>", f"    <to>{b}</to>", "  </transition>"]
+    xml.append("</background>")
+    return "\n".join(xml) + "\n"
+
+
+def set_uris(day_uri, night_uri):
+    bg = background()
+    if bg.get_string("picture-uri") != day_uri or bg.get_string("picture-uri-dark") != night_uri:
+        bg.set_string("picture-uri", day_uri)
+        bg.set_string("picture-uri-dark", night_uri)
+        Gio.Settings.sync()
+
+
+def set_wallpaper(date, s, sch):
+    os.makedirs(OUT, exist_ok=True)
+    path = os.path.join(OUT, f"{PREFIX}{date:%Y%m%d}.xml")
+    tmp = path + ".tmp"
+    open(tmp, "w").write(slideshow(date, s, sch))
+    os.replace(tmp, path)
+    uri = Gio.File.new_for_path(path).get_uri()
+    set_uris(uri, uri)
+    for old in glob.glob(os.path.join(OUT, PREFIX + "*.xml")) + glob.glob(os.path.join(LEGACY_OUT, "*.xml")):
+        if old != path:
+            os.remove(old)
+    if os.path.isdir(LEGACY_OUT) and not os.listdir(LEGACY_OUT):
+        os.rmdir(LEGACY_OUT)
+    return path
+
+
+def restore_wallpaper(s):
+    """switched off: the two images as the usual light/dark wallpaper"""
+    uri = background().get_string("picture-uri")
+    if ours(uri) and s.get("day") and s.get("night"):
+        set_uris(Gio.File.new_for_path(s["day"]).get_uri(), Gio.File.new_for_path(s["night"]).get_uri())
+        log("switched off: wallpaper back to its light and dark images")
+
+
+# ---- style ----
+
+def full_night(now, s):
+    """True from the end of the evening fade to the start of the morning fade"""
+    today = schedule(now.date(), s)
+    return now >= today["dusk_end"] or now < today["dawn_start"]
+
+
+def set_style(dark):
+    iface = Gio.Settings.new("org.gnome.desktop.interface")
+    want = "prefer-dark" if dark else "default"
+    if iface.get_string("color-scheme") != want:
+        iface.set_string("color-scheme", want)
+        Gio.Settings.sync()
+        log(f"style: {want}")
+
+
+# ---- service ----
+
+class Daylight:
+    def __init__(self):
+        self.s = load_settings()
+        self.date = None
+        self.night = None
+        self.coords = None
+        self.times = None
+        self.conn = None
+        self.monitor = None
+        self.enabled_settings = daylight_settings()
+        if self.enabled_settings:
+            self.enabled_settings.connect("changed::enabled", self.on_enabled_changed)
+        self.update(force=True)
+        GLib.timeout_add_seconds(TICK_S, self.tick)
+        bus = Gio.bus_get_sync(Gio.BusType.SYSTEM)
+        bus.signal_subscribe("org.freedesktop.login1", "org.freedesktop.login1.Manager", "PrepareForSleep",
+                             "/org/freedesktop/login1", None, Gio.DBusSignalFlags.NONE, self.on_sleep)
+        self.export()
+
+    def enabled(self):
+        return self.enabled_settings.get_boolean("enabled") if self.enabled_settings else True
+
+    def on_enabled_changed(self, settings, key):
+        if self.enabled():
+            log("switched on")
+            if not self.s.get("wallpaper", True) and not self.s.get("day", "").endswith(".xml"):
+                self.s["wallpaper"] = True          # back after a removal: the slideshow again
+                save_settings(self.s)
+            self.update(force=True)
+        else:
+            restore_wallpaper(self.s)
+
+    def on_sleep(self, conn, sender, path, iface, signal, params):
+        if not params.unpack()[0]:          # resumed
+            self.update(force=True)
+
+    def watch(self, path):
+        """notice at once when the user removes the slideshow (the "x" in GNOME Settings' custom backgrounds)"""
+        self.monitor = Gio.File.new_for_path(path).monitor_file(Gio.FileMonitorFlags.NONE, None)
+        self.monitor.connect("changed", lambda m, f, o, event: event == Gio.FileMonitorEvent.DELETED and
+                             GLib.timeout_add(500, self.removed_check))
+
+    def removed_check(self):
+        self.update()
+        return False
+
+    def removed_by_user(self):
+        """our slideshow is the wallpaper but its file is gone: the user removed it from Settings"""
+        path = ours(background().get_string("picture-uri"))
+        if path is None or os.path.exists(path):
+            return False
+        # the plain wallpaper again, no more slideshow until another wallpaper is picked or the switch is turned
+        # off and on; the style keeps following the sun
+        self.s["wallpaper"] = False
+        self.s["adopted"] = [self.s["day"], self.s["night"]]
+        save_settings(self.s)
+        set_uris(Gio.File.new_for_path(self.s["day"]).get_uri(), Gio.File.new_for_path(self.s["night"]).get_uri())
+        log("daily slideshow removed by the user: plain wallpaper, the style keeps following the sun")
+        return True
+
+    def tick(self):
+        try:
+            self.update()
+        except ValueError as e:
+            log(f"not updated: {e}")
+        return True
+
+    def update(self, force=False):
+        now = dt.datetime.now().astimezone()
+        coords = coordinates(self.s)
+        if coords != self.coords or now.date() != self.date:
+            force = True
+        self.coords = coords
+        if not self.enabled():
+            self.date = now.date()
+            self.publish(now)
+            return
+        if self.removed_by_user():
+            force = True
+        elif adopt_user_wallpaper(self.s):
+            force = True
+        if force:
+            self.s = load_settings()
+            self.date = now.date()
+            sch = schedule(self.date, self.s)
+            if self.s.get("wallpaper", True):
+                self.watch(set_wallpaper(self.date, self.s, sch))
+            log(f"{self.date} at {coords[0]:.4f}, {coords[1]:.4f}: dawn {sch['dawn_start']:%H:%M}, "
+                f"sunrise {sch['sunrise']:%H:%M}, sunset {sch['sunset']:%H:%M}, dusk {sch['dusk_end']:%H:%M}")
+        night = full_night(now, self.s)
+        if self.s.get("style", True) and (force or night != self.night):
+            set_style(night)
+        self.night = night
+        self.publish(now)
+
+    # D-Bus for the Settings row
+    def publish(self, now):
+        today = schedule(now.date(), self.s)
+        tomorrow = schedule(now.date() + dt.timedelta(days=1), self.s)
+        times = tuple(int(t.timestamp()) for t in (today["dawn_start"], today["sunrise"], today["sunset"],
+                                                    today["dusk_end"], tomorrow["dawn_start"]))
+        if times != self.times:
+            self.times = times
+            if self.conn:
+                self.conn.emit_signal(None, OBJECT_PATH, BUS_NAME, "Changed", None)
+
+    def method_call(self, conn, sender, path, iface, method, params, invocation):
+        if method == "GetTimes" and self.times:
+            invocation.return_value(GLib.Variant("(ttttt)", self.times))
+        else:
+            invocation.return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", method)
+
+    def export(self):
+        info = Gio.DBusNodeInfo.new_for_xml(INTROSPECTION).interfaces[0]
+
+        def acquired(conn, name):
+            self.conn = conn
+            conn.register_object(OBJECT_PATH, info, self.method_call, None, None)
+
+        Gio.bus_own_name(Gio.BusType.SESSION, BUS_NAME, Gio.BusNameOwnerFlags.NONE, acquired, None,
+                         lambda conn, name: log(f"lost the bus name {name}"))
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "run"
+    if cmd == "show":
+        s = load_settings()
+        date = dt.date.fromisoformat(sys.argv[2]) if len(sys.argv) > 2 else dt.date.today()
+        sch = schedule(date, s)
+        lat, lon = coordinates(s)
+        print(f"{date} at {lat:.4f}, {lon:.4f} ({s['location']}, twilight {s['twilight_angle']}°):")
+        for k in ("dawn_start", "sunrise", "sunset", "dusk_end"):
+            print(f"  {k:10} {sch[k]:%H:%M}")
+        print(f"  dark style from {sch['dusk_end']:%H:%M} to the next dawn start")
+        print(f"  day: {s['day']}\n  night: {s['night']}")
+        ds = daylight_settings()
+        print(f"  automatic switch: {'on' if not ds or ds.get_boolean('enabled') else 'off'}")
+        return 0
+    if cmd != "run":
+        print(__doc__)
+        return 1
+    try:
+        Daylight()
+    except (ValueError, GLib.Error) as e:
+        log(f"cannot start: {e}")
+        return 1
+    GLib.MainLoop().run()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,8 @@
+{
+  "uuid": "app-usage@mac-linux",
+  "name": "App usage (mac-linux)",
+  "description": "Records which app is in the foreground while the user is active into the screen time store of GNOME Wellbeing (malcontent-timerd, record type \"app\"), next to the login-session records GNOME Shell already writes. Shown per app by our gnome-control-center Wellbeing patch.",
+  "shell-version": ["50", "51"],
+  "session-modes": ["user"],
+  "version": 1
+}

@@ -1,0 +1,21 @@
+# MacBookPro11,5: replaces /usr/lib/udev/rules.d/30-discrete-gpu.rules of switcheroo-control 3.0 (same file name in
+# /etc wins). See the documentation (https://byloth.github.io/mac-linux/), "EBUSY at login when the dGPU is asleep".
+#
+# The packaged rule runs switcheroo-control-check-discrete-amdgpu on EVERY uevent of the amdgpu DRM devices. The helper
+# opens the primary node (/dev/dri/card0) as root: that wakes the runtime-suspended GPU (1 s) and, when the node has no
+# DRM master at that moment, makes the helper the master (first opener gets it). logind sends such uevents when the
+# active session changes, so at login the helper and logind's TakeDevice for the new session wait for the same resume
+# and race for the master; when the helper wins, logind's SET_MASTER fails with EBUSY and mutter drops the GPU for the
+# whole session (no external display).
+#
+# The Radeon R9 M370X (1002:6821) of this machine is known to be discrete: tag it without opening anything.
+DRIVERS=="amdgpu", SUBSYSTEM=="drm", ATTRS{vendor}=="0x1002", ATTRS{device}=="0x6821", TAG+="switcheroo-discrete-gpu", GOTO="mac_discrete_gpu_end"
+
+# The packaged rules, unchanged, for anything else.
+DRIVERS=="amdgpu", SUBSYSTEM=="drm", PROGRAM="/usr/libexec/switcheroo-control-check-discrete-amdgpu $env{DEVNAME}", TAG+="switcheroo-discrete-gpu"
+DRIVERS=="nouveau", SUBSYSTEM=="drm", PROGRAM="/usr/libexec/switcheroo-control-check-discrete-nouveau $env{DEVNAME}", TAG+="switcheroo-discrete-gpu"
+DRIVERS=="nvidia", SUBSYSTEM=="drm", TAG+="switcheroo-discrete-gpu"
+DRIVERS=="i915", SUBSYSTEM=="drm", DEVPATH!="/devices/pci0000:00/0000:00:02.0/drm/*", TAG+="switcheroo-discrete-gpu"
+DRIVERS=="xe", SUBSYSTEM=="drm", PROGRAM="/usr/libexec/switcheroo-control-check-discrete-xe $env{DEVNAME}", TAG+="switcheroo-discrete-gpu"
+
+LABEL="mac_discrete_gpu_end"
