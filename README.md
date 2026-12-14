@@ -1,16 +1,20 @@
-# Linux on the MacBook Pro 15" (Mid 2015)
+# Linux on Intel Macs (2013–2015)
 
-Everything it took to make Fedora behave properly on a **MacBookPro11,5** (Haswell, Iris Pro + Radeon R9 M370X,
-CS4208 audio, BCM43602 Wi-Fi, Thunderbolt 2, FaceTime HD camera): each problem, its cause and the fix, as kernel
-patches, drivers and small services, with instructions to build all of it yourself.
+What it takes to make Linux behave properly on Intel Macs of the 2013–2015 generation (the ones without a T2
+chip): each problem, its cause and the fix, as kernel patches, drivers and small services, with instructions to
+build all of it yourself.
+
+It starts with the **MacBook Pro 15" Mid 2015 (`MacBookPro11,5`)**: Haswell, Iris Pro + Radeon R9 M370X, CS4208
+audio, BCM43602 Wi-Fi, Thunderbolt 2, FaceTime HD camera. Developed on Fedora with GNOME; the kernel patches and
+drivers do not depend on the distribution.
 
 **Documentation: https://byloth.github.io/macbookpro11-5-linux/**
 
 > [!CAUTION]
-> This project changes the kernel, the boot path, firmware-controlled power switches and drivers of one specific
-> machine. It comes with **no warranty of any kind**; you act at your own risk. Keep a bootable fallback and
+> This project changes the kernel, the boot path, firmware-controlled power switches and drivers of specific
+> machines. It comes with **no warranty of any kind**; you act at your own risk. Keep a bootable fallback and
 > backups, and read [Risks and disclaimer](https://byloth.github.io/macbookpro11-5-linux/guide/disclaimer) before running
-> anything. Developed and tested on a single MacBookPro11,5; the MacBookPro11,4 is untested.
+> anything. Each fix was tested only on the models the documentation lists for it.
 
 ## What is here
 
@@ -20,6 +24,7 @@ patches, drivers and small services, with instructions to build all of it yourse
 | `drivers/` | Out-of-tree drivers (the FaceTime HD camera) |
 | `services/` | Programs that run in the user's session or as system hooks |
 | `scripts/` | One script per job, documented at its top; nothing installs "everything" |
+| `models/` | Data that belongs to one model only |
 | `tests/` | A self-test, feature by feature |
 | `docs/` | The documentation site (VitePress) |
 

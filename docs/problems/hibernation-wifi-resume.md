@@ -1,6 +1,6 @@
 # Hibernation: black screen on resume
 
-<Badge type="tip" text="fixed" /> Verified on kernel 7.3.8, systemd 262, Fedora 45 (December 2026).
+<Badge type="tip" text="fixed" /> Verified on: MacBookPro11,5 · kernel 7.3.8, systemd 262, Fedora 45 (December 2026).
 
 ## Symptom
 

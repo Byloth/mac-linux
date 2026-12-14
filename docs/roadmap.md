@@ -20,8 +20,11 @@ What is planned for this repository. Nothing here is a promise of a date.
 - **A switch for the microphone's noise reduction** in GNOME Settings.
 - **Sending the kernel patches upstream.**
 
+- **More models**: a MacBook Air and an iMac of the same period, starting from what the existing work already
+  covers and measuring the rest.
+
 ## Ideas
 
 - Packages and a guided installation, once the manual path is documented and has been followed by someone other
   than the author.
-- Checking what applies to the MacBookPro11,4.
+- Checking what applies to the MacBookPro11,4, with the help of someone who owns one.

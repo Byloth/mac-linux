@@ -1,19 +1,19 @@
 ---
 layout: home
 hero:
-  name: Linux on the MacBook Pro 15" (Mid 2015)
+  name: Linux on Intel Macs
   text: Every problem, its cause, and the fix
-  tagline: Fedora on a MacBookPro11,5, brought to the point where it behaves like the machine did under macOS. Patches, drivers and services, with instructions to build all of it yourself.
+  tagline: Macs of the 2013–2015 generation, starting with the MacBook Pro 15" (Mid 2015), brought to the point where they behave like they did under macOS. Patches, drivers and services, with instructions to build all of it yourself.
   actions:
     - theme: brand
       text: Read the introduction
       link: /guide/introduction
     - theme: alt
+      text: Supported models
+      link: /models/
+    - theme: alt
       text: Problems and fixes
       link: /problems/
-    - theme: alt
-      text: Risks and disclaimer
-      link: /guide/disclaimer
 features:
   - title: Explained, not just patched
     details: Each page gives the symptom, what was measured, the cause, the fix and a way to check it on your own machine.
@@ -24,11 +24,15 @@ features:
 ---
 
 ::: danger Read this before you run anything
-This project changes the kernel, the boot path, firmware-controlled power switches and drivers of one specific
-machine. A mistake can leave a system that does not boot, and some changes drive hardware outside what the
+This project changes the kernel, the boot path, firmware-controlled power switches and drivers of specific
+machines. A mistake can leave a system that does not boot, and some changes drive hardware outside what the
 manufacturer's own software does. **There is no warranty of any kind, and you act at your own risk.** Keep a
 bootable fallback, keep backups, and read [Risks and disclaimer](/guide/disclaimer) first.
 
-Everything was developed and tested on **one** MacBookPro11,5. The MacBookPro11,4 shares most of the hardware but
-has not been tested.
+Every fix was developed and tested on the machines listed under [Supported models](/models/), and only there.
+:::
+
+::: info Which Macs
+Intel Macs **without** a T2 chip, from the 2013–2015 generation. For Macs with a T2 chip (2018–2020) see
+[t2linux](https://t2linux.org/); for Apple Silicon see [Asahi Linux](https://asahilinux.org/).
 :::

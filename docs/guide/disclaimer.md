@@ -20,11 +20,10 @@ that no longer boots, or for damage to hardware.
 
 ## Scope
 
-- Developed and tested on **one MacBookPro11,5**, firmware 489.0.0.0.0, with Fedora and GNOME. Other
-  distributions will need the build steps adapted.
-- The **MacBookPro11,4** (same generation, Intel graphics only) shares most components; nothing here has been
-  tested on it.
-- Other Mac models: assume nothing applies without checking.
+- Each fix was developed and tested on the models listed under [Supported models](/models/), one unit of each,
+  with Fedora and GNOME. Other distributions will need the build steps adapted.
+- A model that is merely similar to a supported one is untested: assume nothing applies without checking.
+- Macs with a T2 chip and Apple Silicon Macs are out of scope.
 
 ## Working rules worth keeping
 

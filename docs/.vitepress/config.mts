@@ -7,16 +7,17 @@ const repo = process.env.DOCS_REPO_URL ?? ''
 
 export default defineConfig({
   lang: 'en',
-  title: 'Linux on the MacBook Pro 15" (Mid 2015)',
+  title: 'Linux on Intel Macs (2013–2015)',
   description:
-    'Every problem found running Fedora on a MacBookPro11,5, its cause, and the fix: kernel patches, drivers and ' +
-    'user services, with instructions to build everything yourself.',
+    'Every problem found running Linux on Intel Macs of the 2013-2015 generation, its cause, and the fix: kernel ' +
+    'patches, drivers and user services, with instructions to build everything yourself.',
   base,
   cleanUrls: true,
   lastUpdated: true,
   themeConfig: {
     nav: [
       { text: 'Guide', link: '/guide/introduction' },
+      { text: 'Models', link: '/models/' },
       { text: 'Problems and fixes', link: '/problems/' },
       { text: 'Roadmap', link: '/roadmap' },
     ],
@@ -29,6 +30,12 @@ export default defineConfig({
             { text: 'Risks and disclaimer', link: '/guide/disclaimer' },
             { text: 'How this was made', link: '/guide/how-this-was-made' },
           ],
+        },
+      ],
+      '/models/': [
+        {
+          text: 'Models',
+          items: [{ text: 'Supported models', link: '/models/' }],
         },
       ],
       '/problems/': [
