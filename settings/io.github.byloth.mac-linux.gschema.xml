@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Settings of the MacBookPro11,5 additions.
+     Read by mac-autobrightness, mac-touchpad-props, mac-speakers and mac-daylight; shown in GNOME Settings by our
+     gnome-control-center patches (Displays, Mouse & Touchpad, Sound and Appearance panels), which hide the rows when
+     this schema is not installed. -->
+<schemalist>
+  <schema id="io.github.byloth.mac-linux.autobrightness" path="/io/github/byloth/mac-linux/autobrightness/">
+    <key name="enabled" type="b">
+      <default>true</default>
+      <summary>Automatic brightness</summary>
+      <description>Adjust the panel brightness to the ambient light (mac-autobrightness).</description>
+    </key>
+    <key name="curve" type="(dd)">
+      <!-- macOS's defaults: linear level at 0 lux (BL1) and at 150 lux (BL2) -->
+      <default>(0.1706, 0.5037)</default>
+      <summary>Learned brightness curve</summary>
+      <description>Linear panel level at 0 lux and at 150 lux, adjusted by the user's corrections. Resetting
+        it restores the macOS defaults.</description>
+    </key>
+  </schema>
+  <schema id="io.github.byloth.mac-linux.kbd-backlight" path="/io/github/byloth/mac-linux/kbd-backlight/">
+    <key name="enabled" type="b">
+      <default>true</default>
+      <summary>Automatic keyboard backlight</summary>
+      <description>Adjust the keyboard backlight to the ambient light and switch it off when the keyboard and
+        the pointer are not used (mac-kbd-backlight).</description>
+    </key>
+    <key name="idle-timeout" type="i">
+      <range min="0" max="3600"/>
+      <default>30</default>
+      <summary>Keyboard backlight off after inactivity</summary>
+      <description>Seconds without input after which the keyboard backlight goes out; 0 = never.</description>
+    </key>
+    <key name="level" type="d">
+      <range min="0.0" max="1.0"/>
+      <default>0.5</default>
+      <summary>Keyboard backlight level</summary>
+      <description>The level chosen with the keyboard brightness keys (0 = off), before the ambient light is
+        taken into account.</description>
+    </key>
+  </schema>
+  <schema id="io.github.byloth.mac-linux.touchpad" path="/io/github/byloth/mac-linux/touchpad/">
+    <key name="scroll-speed" type="d">
+      <range min="0.1" max="1.0"/>
+      <default>0.4</default>
+      <summary>Two-finger scroll speed</summary>
+      <description>Factor applied to the motion two fingers share (1.0 = libinput's default). Applied at the
+        next login.</description>
+    </key>
+    <key name="pinch-speed" type="d">
+      <range min="0.5" max="2.0"/>
+      <default>1.0</default>
+      <summary>Pinch speed</summary>
+      <description>Factor applied to the fingers' motion relative to each other: pinch-to-zoom and rotation
+        (1.0 = unchanged). Applied at the next login.</description>
+    </key>
+  </schema>
+  <schema id="io.github.byloth.mac-linux.speakers" path="/io/github/byloth/mac-linux/speakers/">
+    <key name="enabled" type="b">
+      <default>true</default>
+      <summary>Equalizer</summary>
+      <description>Apply the equalizer preset (off = no equalization; the speaker correction stays on).
+        Applied live.</description>
+    </key>
+    <key name="preset" type="s">
+      <default>'Small Speakers'</default>
+      <summary>Equalizer preset</summary>
+      <description>English name of the macOS Music equalizer preset applied by mac-speakers to the built-in
+        speakers and the headphone jack ("Flat" = no equalization). Applied live.</description>
+    </key>
+  </schema>
+  <schema id="io.github.byloth.mac-linux.daylight" path="/io/github/byloth/mac-linux/daylight/">
+    <key name="enabled" type="b">
+      <default>true</default>
+      <summary>Automatic switch</summary>
+      <description>Follow sunrise and sunset (mac-daylight): the wallpaper fades from its light to its dark
+        image after sunset and back before sunrise, and the dark style is on in full night only. Off: the
+        wallpaper's light and dark images as usual, and the style as chosen.</description>
+    </key>
+  </schema>
+</schemalist>

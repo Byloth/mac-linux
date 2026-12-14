@@ -1,0 +1,28 @@
+#!/bin/sh
+# MacBookPro11,5: what "suspend" does.
+# Run by systemd-suspend.service in place of "systemd-sleep suspend" (drop-in 10-mac-standby.conf).
+# Like macOS's standby on this machine (pmset: standbydelayhigh 86400, standbydelaylow 10800,
+# highstandbythreshold 50): suspend to RAM, and if the machine is still asleep and on battery after 24 hours
+# (battery at 50 % or more when it went to sleep) or 3 hours (below 50 %), hibernate. On AC power it stays
+# suspended. If hibernation cannot work right now, it is a plain suspend, as before.
+SLEEP=/usr/lib/systemd/systemd-sleep
+CONF=/run/systemd/sleep.conf.d/90-mac-standby.conf
+plain { rm -f $CONF; logger -t mac-sleep "plain suspend: $1"; exec $SLEEP suspend; }
+
+swapon --show=NAME --noheadings | grep -qx /swapfile || plain "the swap file is not on"
+# initramfs with the resume support: what hibernate-setup.sh boot sets up, for this and for future kernels
+# (looking inside the image itself would cost a second or two at every suspend)
+[ -e /etc/dracut.conf.d/90-mac-hibernate.conf ] || plain "the initramfs is not set up to resume"
+# the Wi-Fi driver must be the one that survives a resume from hibernation (kernel patch 0032): without it the
+# machine hangs with a black screen at power-on
+if [ -d /sys/module/brcmfmac ] && ! grep -q ' brcmf_pcie_pm_freeze' /proc/kallsyms; then plain "Wi-Fi driver without the hibernation fix"; fi
+
+CAP=$(cat /sys/class/power_supply/BAT0/capacity 2>/dev/null || echo 100)
+if [ "$CAP" -ge 50 ]; then DELAY=24h; else DELAY=3h; fi
+ONAC=no
+# for tests only: /etc/mac-standby-test holds "DELAY [onac]", e.g. "2min onac"
+if [ -r /etc/mac-standby-test ]; then read -r T A < /etc/mac-standby-test; [ -n "$T" ] && DELAY=$T; [ "$A" = onac ] && ONAC=yes; fi
+mkdir -p /run/systemd/sleep.conf.d
+printf '[Sleep]\nHibernateDelaySec=%s\nHibernateOnACPower=%s\n' "$DELAY" "$ONAC" > $CONF
+logger -t mac-sleep "suspend, then hibernate after $DELAY (battery $CAP %, on AC: $ONAC)"
+exec $SLEEP suspend-then-hibernate

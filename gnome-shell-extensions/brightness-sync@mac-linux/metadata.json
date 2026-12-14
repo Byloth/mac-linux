@@ -1,0 +1,8 @@
+{
+  "uuid": "brightness-sync@mac-linux",
+  "name": "Brightness sync (mac-linux)",
+  "description": "The brightness slider and keys follow changes made outside the Shell (e.g. mac-autobrightness through org.gnome.Mutter.DisplayConfig.SetBacklight). Fixes GNOME Shell 50, where the global scale kept the old value.",
+  "shell-version": ["50", "51"],
+  "session-modes": ["user", "unlock-dialog"],
+  "version": 1
+}

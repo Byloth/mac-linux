@@ -1,0 +1,12 @@
+[Unit]
+Description=macOS-like automatic panel brightness (MacBookPro11,5)
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/mac-autobrightness
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target
