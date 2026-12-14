@@ -1,4 +1,4 @@
-From 4804e800df92f113503e6c517e5060c2a1e44669 Mon Sep 17 00:00:00 2001
+From e5af488705e81951208005caba313cd714f4534d Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Fri, 6 Nov 2026 15:55:44 +0100
 Subject: [PATCH 16/32] drm/i915: use four DDI A lanes for eDP when no VGA port

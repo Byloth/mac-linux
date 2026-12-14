@@ -1,4 +1,4 @@
-From d8fe69b6b4888f1fb69619f23f94a83aeb223af9 Mon Sep 17 00:00:00 2001
+From d79a38c06e3d8d9cc5abf9cd0e4a210415ac3de7 Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Tue, 17 Nov 2026 22:20:59 +0100
 Subject: [PATCH 27/32] hwmon: applesmc: clear the SMC's latched wake events on

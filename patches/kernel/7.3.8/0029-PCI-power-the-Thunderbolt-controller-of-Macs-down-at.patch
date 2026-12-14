@@ -1,4 +1,4 @@
-From 401538c47f3ed47a27d0147415a686e81f999807 Mon Sep 17 00:00:00 2001
+From 881e83a256c7ce02677a4efeeaee14aea49d9db7 Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Thu, 26 Nov 2026 16:43:39 +0100
 Subject: [PATCH 29/32] PCI: power the Thunderbolt controller of Macs down at

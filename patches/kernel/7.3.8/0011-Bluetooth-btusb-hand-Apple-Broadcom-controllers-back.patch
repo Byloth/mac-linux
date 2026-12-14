@@ -1,14 +1,13 @@
-From d35084a4ae05e763050f4b6ba2bcd95df4241dd3 Mon Sep 17 00:00:00 2001
+From a746ae4854e9790762e1b62175b1bd3d9640c9e0 Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Mon, 2 Nov 2026 16:27:41 +0100
 Subject: [PATCH 11/32] Bluetooth: btusb: hand Apple Broadcom controllers back
  in HID emulation mode at shutdown
 
-At shutdown and reboot, macOS's bluetoothd puts the controller back into HID
+At shutdown and reboot, macOS puts the controller back into HID
 emulation (HID proxy) mode with the Broadcom vendor command Enable USB HID
 Emulation (0xfc3b, parameter 0x01), so that the Mac firmware can use
-Bluetooth keyboards and mice before an operating system runs
-(StackManager::shutdownStackForMac, BD_VSC_ENABLE_HID_EMULATION).
+Bluetooth keyboards and mice before an operating system runs.
 
 Linux leaves the controller in HCI mode. On the MacBookPro11,5 (BCM20703A1,
 05ac:8290) about one boot in three then finds it not answering on its control
@@ -25,7 +24,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 49 insertions(+)
 
 diff --git a/drivers/bluetooth/btusb_main.c b/drivers/bluetooth/btusb_main.c
-index 05f0c72..d5f649c 100644
+index 05f0c72..ec5ff63 100644
 --- a/drivers/bluetooth/btusb_main.c
 +++ b/drivers/bluetooth/btusb_main.c
 @@ -36,6 +36,7 @@ static bool force_scofix;
@@ -59,7 +58,7 @@ index 05f0c72..d5f649c 100644
  }
  
 +/*
-+ * Apple Broadcom controllers: at shutdown and reboot, macOS's bluetoothd hands the
++ * Apple Broadcom controllers: at shutdown and reboot, macOS hands the
 + * controller back to the firmware in HID emulation (HID proxy) mode, with the
 + * Broadcom vendor command Enable USB HID Emulation (0xfc3b, parameter 0x01), so
 + * that the Mac firmware can use Bluetooth keyboards and mice before an OS runs.

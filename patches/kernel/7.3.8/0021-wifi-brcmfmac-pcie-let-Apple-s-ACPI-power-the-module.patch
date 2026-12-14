@@ -1,4 +1,4 @@
-From 18095e43072885d3805d549fc40a08d2612e4f49 Mon Sep 17 00:00:00 2001
+From 5c50b8096ee9370d3427dd3ef389e06d163e0948 Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Tue, 10 Nov 2026 18:17:50 +0100
 Subject: [PATCH 21/32] wifi: brcmfmac: pcie: let Apple's ACPI power the module
@@ -9,8 +9,9 @@ root port is in D3 and power it back on, restoring the Apple subsystem
 ID, when the port returns to D0 (MacBookPro11,5: RP03._PS3/_PS0 ->
 APPD/APPU, EC bit APWC). They only do it after the driver has called
 the module's PDEN(1) method, and skip it while WWEN(1) says that the
-module must be able to wake the system. macOS calls PDEN(1), so there the BCM43602 loses power in every sleep and
-starts from a fresh firmware download at every wake.
+module must be able to wake the system. macOS has this enabled:
+there the BCM43602 loses power in every sleep and starts from a fresh
+firmware download at every wake.
 
 Linux never calls PDEN, the module keeps its power in S3 and the driver
 relies on the firmware's own D3/D0 handling. On the BCM43602 of the
@@ -26,7 +27,7 @@ brcmf_pcie_pm_leave_D3() already takes its re-probe path.
 
 Tested on a MacBookPro11,5: the EC's APWC goes to 0 while the port is in
 D3, the module comes back with ID 14e4:43ba / 106b:0152 and the driver
-re-probes in about 0.66 s; six S3 cycles in a row.
+re-probes in about 0.66 s; nine S3 cycles out of nine.
 
 Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
 ---

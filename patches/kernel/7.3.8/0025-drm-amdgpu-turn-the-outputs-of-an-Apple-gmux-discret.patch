@@ -1,4 +1,4 @@
-From ba18e6db226f3b831239a72067cf88903b5a2444 Mon Sep 17 00:00:00 2001
+From d0dc7e225c6afc184f63e21fd2da9cf47c63016a Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Tue, 17 Nov 2026 19:35:12 +0100
 Subject: [PATCH 25/32] drm/amdgpu: turn the outputs of an Apple gmux discrete

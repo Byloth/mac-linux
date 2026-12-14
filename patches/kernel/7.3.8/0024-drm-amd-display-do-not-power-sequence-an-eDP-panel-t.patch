@@ -1,4 +1,4 @@
-From be5ef3c1761a21484f708b83a1e01bb31c688e41 Mon Sep 17 00:00:00 2001
+From a4aaaba885de697b40bcf805d4b2d563a469a03c Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Wed, 11 Nov 2026 15:05:59 +0100
 Subject: [PATCH 24/32] drm/amd/display: do not power-sequence an eDP panel

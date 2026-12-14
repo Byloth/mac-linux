@@ -1,4 +1,4 @@
-From 4a1625b76e358b16aa7abd04ea3b68891e147f55 Mon Sep 17 00:00:00 2001
+From ff90af82794e190585a06e75977dc5512ba37e04 Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Sat, 7 Nov 2026 18:27:40 +0100
 Subject: [PATCH 17/32] ACPI: battery: prefix the battery hook API with acpi_

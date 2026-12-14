@@ -1,4 +1,4 @@
-From 035205383fd3f31efd7e6a716d047f334f892e81 Mon Sep 17 00:00:00 2001
+From 01d26d859aa00a45a1795adff341fb21f2fba295 Mon Sep 17 00:00:00 2001
 From: Igor Chicherin <ashzak990@gmail.com>
 Date: Tue, 13 Oct 2026 00:00:00 +0300
 Subject: [PATCH 13/32] ALSA: hda/cs420x: optional separate PCM for the second

@@ -3,7 +3,8 @@
 Verified on: MacBookPro11,5 (BCM43602, `brcmfmac`).
 
 A safety net for one failure that the kernel patches do not catch: after a resume the Wi-Fi chip's firmware
-occasionally hangs without setting the flag that kernel patch `0007` looks at. The interface is still there but
+can hang without setting the flag that kernel patch `0007` looks at. It was seen once, in a deliberately harsh
+test; in ordinary use the check has never had to act. The interface is still there but
 every request to it times out.
 
 Eight seconds after each resume `mac-wifi-check` asks the firmware for something trivial; if the request times
