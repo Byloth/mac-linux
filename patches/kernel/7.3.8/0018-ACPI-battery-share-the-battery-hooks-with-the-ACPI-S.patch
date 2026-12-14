@@ -1,4 +1,4 @@
-From 4ffe848eb11e0ea597bc541eeb7b608041ac1961 Mon Sep 17 00:00:00 2001
+From 69d4b9a319f90ea9a3883106eb5d91fabb248d19 Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Sat, 7 Nov 2026 18:28:07 +0100
 Subject: [PATCH 18/32] ACPI: battery: share the battery hooks with the ACPI

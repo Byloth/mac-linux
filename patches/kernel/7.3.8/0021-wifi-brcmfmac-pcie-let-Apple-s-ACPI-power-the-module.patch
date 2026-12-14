@@ -1,4 +1,4 @@
-From 5c50b8096ee9370d3427dd3ef389e06d163e0948 Mon Sep 17 00:00:00 2001
+From 73adda3db6d6e2a64243a56ba13ee908caaa135e Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Tue, 10 Nov 2026 18:17:50 +0100
 Subject: [PATCH 21/32] wifi: brcmfmac: pcie: let Apple's ACPI power the module

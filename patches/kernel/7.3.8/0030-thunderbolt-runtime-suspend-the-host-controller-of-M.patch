@@ -1,4 +1,4 @@
-From a2a9cd5c76961f7b85374db15490a1d9351d44ee Mon Sep 17 00:00:00 2001
+From fa3ca9e8f80dcd162459a50eb5029f958871d379 Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Thu, 26 Nov 2026 16:44:11 +0100
 Subject: [PATCH 30/32] thunderbolt: runtime suspend the host controller of

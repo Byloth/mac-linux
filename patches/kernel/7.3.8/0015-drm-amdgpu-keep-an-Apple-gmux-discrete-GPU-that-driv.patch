@@ -1,4 +1,4 @@
-From 5696e064d5b3532ed9859a3070f4f4553a04651f Mon Sep 17 00:00:00 2001
+From c312e0fc59bded827cf8f7ec637dd472d4e3b944 Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Wed, 4 Nov 2026 16:32:56 +0100
 Subject: [PATCH 15/32] drm/amdgpu: keep an Apple gmux discrete GPU that drives

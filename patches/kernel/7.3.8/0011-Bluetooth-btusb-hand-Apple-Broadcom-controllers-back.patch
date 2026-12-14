@@ -1,4 +1,4 @@
-From a746ae4854e9790762e1b62175b1bd3d9640c9e0 Mon Sep 17 00:00:00 2001
+From 8710a596fefe6b9ade7b29b1adb1d0be1b5f2de9 Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Mon, 2 Nov 2026 16:27:41 +0100
 Subject: [PATCH 11/32] Bluetooth: btusb: hand Apple Broadcom controllers back
@@ -10,9 +10,10 @@ Emulation (0xfc3b, parameter 0x01), so that the Mac firmware can use
 Bluetooth keyboards and mice before an operating system runs.
 
 Linux leaves the controller in HCI mode. On the MacBookPro11,5 (BCM20703A1,
-05ac:8290) about one boot in three then finds it not answering on its control
+05ac:8290) about one boot in five finds it not answering on its control
 endpoint: the first HCI command times out and only a USB reset brings it
-back. Boots after a macOS session were good 6 times out of 6.
+back. Whether this hand-back makes that rarer is not established: two
+failures in twenty reboots with it, five in twenty without.
 
 Send the same command from the USB driver's shutdown callback, which runs
 only at system shutdown, reboot and kexec, not when the device is closed:

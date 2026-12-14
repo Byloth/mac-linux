@@ -1,4 +1,4 @@
-From eec04f8151938fd218556278ea847a0f673788fe Mon Sep 17 00:00:00 2001
+From ae18d88364acd15eb57b466086106391257166cc Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Wed, 9 Dec 2026 19:15:42 +0100
 Subject: [PATCH 14/32] ALSA: hda/cs420x: use the MacBookPro11 fixup for the

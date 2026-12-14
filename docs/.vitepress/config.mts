@@ -53,13 +53,50 @@ export default defineConfig({
       '/problems/': [
         {
           text: 'Problems and fixes',
+          items: [{ text: 'Overview', link: '/problems/' }],
+        },
+        {
+          text: 'Sleep',
           items: [
-            { text: 'Overview', link: '/problems/' },
             { text: 'Suspend and resume', link: '/problems/suspend-resume' },
-            { text: 'Hibernation: black screen on resume', link: '/problems/hibernation-wifi-resume' },
+            { text: 'Hibernation', link: '/problems/hibernation-wifi-resume' },
+          ],
+        },
+        {
+          text: 'Graphics',
+          items: [
             { text: 'The two GPUs', link: '/problems/two-gpus' },
             { text: 'External displays', link: '/problems/external-displays' },
             { text: 'Boot picture and backlight', link: '/problems/boot-picture-backlight' },
+          ],
+        },
+        {
+          text: 'Power',
+          items: [
+            { text: 'Idle power', link: '/problems/idle-power' },
+            { text: 'Battery and power profiles', link: '/problems/battery-power-profiles' },
+          ],
+        },
+        {
+          text: 'Sound and camera',
+          items: [
+            { text: 'Speakers and headphones', link: '/problems/speakers' },
+            { text: 'Internal microphone', link: '/problems/microphone' },
+            { text: 'Headset', link: '/problems/headset' },
+            { text: 'Camera', link: '/problems/camera' },
+          ],
+        },
+        {
+          text: 'Radios',
+          items: [
+            { text: 'Wi-Fi', link: '/problems/wifi' },
+            { text: 'Bluetooth', link: '/problems/bluetooth' },
+          ],
+        },
+        {
+          text: 'Desktop',
+          items: [
+            { text: 'GNOME fixes and additions', link: '/problems/desktop' },
           ],
         },
       ],

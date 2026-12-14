@@ -11,11 +11,12 @@ What is planned for this repository. Nothing here is a promise of a date.
 
 ## Planned
 
-- **Documentation of everything already fixed**, one page per problem (suspend, discrete GPU, idle power,
-  Thunderbolt, speakers, microphone, camera, headset, hibernation, and the smaller ones).
-- **Build guides** for each patched component, written so that they can be followed by hand or handed to a
-  model.
-- **Prior art and other systems**, problem by problem, where there is something documented to cite.
+- **A display connected at power-on**: the boot picture on the right screen at the right scale.
+- **The rare click when playback starts** on the speakers.
+
+- **Prior art and other systems**, problem by problem: a survey of other reports, workarounds and how other
+  systems behave, where there is something documented to cite. The pages currently name only the work that was
+  actually used.
 - **Camera exposure** in ordinary indoor light, which is still darker than it should be.
 - **A switch for the microphone's noise reduction** in GNOME Settings.
 - **Camera driver: rebase onto current upstream.** Our fork starts from facetimehd 0.7.0.1; upstream has since

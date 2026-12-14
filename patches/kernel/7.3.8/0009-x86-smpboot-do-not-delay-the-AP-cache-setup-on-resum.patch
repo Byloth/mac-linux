@@ -1,4 +1,4 @@
-From 3fd18e327248bc2b816e72b0c5e45aba94b6b6ee Mon Sep 17 00:00:00 2001
+From 07b58fb372714bfe50e652214a528c1a5c0bb0da Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Mon, 2 Nov 2026 10:45:50 +0100
 Subject: [PATCH 09/32] x86/smpboot: do not delay the AP cache setup on resume

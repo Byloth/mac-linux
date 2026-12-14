@@ -1,4 +1,4 @@
-From 350025a28863d75d0371d64530f6216417d4cf6b Mon Sep 17 00:00:00 2001
+From 865d5796adfa52426e1d2b48a68a71ffbb752688 Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Wed, 25 Nov 2026 00:31:29 +0100
 Subject: [PATCH 28/32] drm/i915/fbc: enable FBC by default on the Haswell

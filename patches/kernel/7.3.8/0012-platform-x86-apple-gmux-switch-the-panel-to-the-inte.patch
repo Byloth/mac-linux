@@ -1,4 +1,4 @@
-From 72adbd8a55b70d86d3cadc78e5fbe3060136c744 Mon Sep 17 00:00:00 2001
+From edc4c1fc83b12f539ad95fdd72ca7527c8f7f075 Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Mon, 2 Nov 2026 16:42:28 +0100
 Subject: [PATCH 12/32] platform/x86: apple-gmux: switch the panel to the

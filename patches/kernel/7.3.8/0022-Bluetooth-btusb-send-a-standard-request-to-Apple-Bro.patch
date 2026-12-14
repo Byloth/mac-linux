@@ -1,4 +1,4 @@
-From 3a8a7f79d9cc37073890493fcbe018c85c1c1621 Mon Sep 17 00:00:00 2001
+From 728feff1fd1f86d318a29df67bb2493400f3c51e Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Wed, 11 Nov 2026 10:38:19 +0100
 Subject: [PATCH 22/32] Bluetooth: btusb: send a standard request to Apple
