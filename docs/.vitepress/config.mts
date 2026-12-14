@@ -55,6 +55,7 @@ export default defineConfig({
           text: 'Problems and fixes',
           items: [
             { text: 'Overview', link: '/problems/' },
+            { text: 'Suspend and resume', link: '/problems/suspend-resume' },
             { text: 'Hibernation: black screen on resume', link: '/problems/hibernation-wifi-resume' },
           ],
         },

@@ -15,9 +15,9 @@ goes through them in the order they were met:
 | [The discrete GPU around sleep](#the-discrete-gpu-around-sleep) | three separate defects | kernel patches `0003`, `0005`, `0006` |
 | [Smaller things](#smaller-things) | | `0010`, the camera driver, `0029` |
 
-All of it concerns the deep sleep state (`mem_sleep` = `deep`, ACPI S3). The machine runs with
-`acpi_osi=Darwin`, as Linux does by default on Apple hardware: the firmware's tables then behave as they do for
-the original system, which matters for three of the problems below.
+All of it concerns the deep sleep state (`mem_sleep` = `deep`, ACPI S3). The machine is booted with
+`acpi_osi=! acpi_osi=Darwin` on the kernel command line: the firmware's tables then behave as they do for the
+original system, which matters for three of the problems below.
 
 Hibernation is a [separate page](./hibernation-wifi-resume).
 
@@ -199,7 +199,7 @@ rest of the graphics work and are only summarised here.
   altogether.
 - **The GPU was powered on at every suspend.** Its HDMI audio function's child devices cannot be skipped by the
   suspend machinery, so they dragged the audio controller, and through it the GPU, awake at each suspend and
-  resume: a second and a half each time. Kernel patch `0005` lets them stay off. Device suspend and resume then
+  resume: half a second on the way down and a second and a half on the way up. Kernel patch `0005` lets them stay off. Device suspend and resume then
   take about a tenth of a second each.
 
 ## Smaller things
@@ -219,7 +219,7 @@ rest of the graphics work and are only summarised here.
 ## Not explained
 
 Four times in early November a suspend never came back, with the journal ending at the moment of entry. No
-pattern was found in what preceded them and they did not reproduce in tens of test cycles. The one suspect is
+pattern was found in what preceded them and they did not reproduce in twenty test cycles. The one suspect is
 the memory read described under Wi-Fi, which is no longer reached; none has happened since, which is not proof.
 
 Why a wake scheduled through the real-time clock is twenty seconds late, on both systems, was never looked
