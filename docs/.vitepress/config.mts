@@ -39,6 +39,10 @@ export default defineConfig({
             { text: 'GNOME packages and TuneD', link: '/guide/build/gnome' },
           ],
         },
+        {
+          text: 'With an AI model',
+          items: [{ text: 'Doing it with an AI model', link: '/guide/with-a-model' }],
+        },
       ],
       '/models/': [
         {
