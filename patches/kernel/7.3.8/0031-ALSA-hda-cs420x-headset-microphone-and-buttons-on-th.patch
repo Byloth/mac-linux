@@ -1,4 +1,4 @@
-From f690f0d5d7282bc59c349446482d22551c963ac9 Mon Sep 17 00:00:00 2001
+From 0851dc7a4360d7d0959bebd568334ab52d468e51 Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Wed, 9 Dec 2026 20:13:33 +0100
 Subject: [PATCH 31/32] ALSA: hda/cs420x: headset microphone and buttons on the

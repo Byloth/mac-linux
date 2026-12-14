@@ -1,4 +1,4 @@
-From d685d5717b0b8660b262b118413e581a87012b39 Mon Sep 17 00:00:00 2001
+From 3b68523cd8049eecb3c949459b5c3c7434d315e1 Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Thu, 26 Nov 2026 16:44:11 +0100
 Subject: [PATCH 30/32] thunderbolt: runtime suspend the host controller of
@@ -15,8 +15,8 @@ link controllers of the host router keep their power while the
 controller itself loses it:
 
 - Their wakes are not left to the firmware: program them like those of
-  device routers. macOS does the same (IOThunderboltSwitchLC writes
-  LC_SX_CTRL with the connect, disconnect, DP and USB4 wakes).
+  device routers. macOS does the same (it writes LC_SX_CTRL with the
+  connect, disconnect, DP and USB4 wakes).
 
 - Their sleep bit must not be set at runtime suspend. Asleep they stop
   passing DisplayPort through to the sockets and stop signalling
@@ -27,8 +27,11 @@ controller itself loses it:
   with the Thunderbolt controller powered off throughout. The sleep bit
   is still set for system sleep.
 
-Tested with HDMI signalling only; native DisplayPort sinks and
-Thunderbolt devices have not been tried yet.
+Tested with a display on HDMI signalling (detected and driven with the
+controller off, also across a system sleep) and with a Thunderbolt 2
+Ethernet adapter (the controller powers up and the device enumerates in
+about a second; it powers down again some 18 s after the device is
+removed). A native DisplayPort sink has not been tried.
 
 Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
 ---

@@ -117,7 +117,7 @@ that failed after a sleep, which they would otherwise dereference.
 ## Making it automatic
 
 With hibernation working, suspend can turn into it after a while, so that a machine left asleep does not run its
-battery down. `services/hibernate/mbp-sleep` replaces what `systemd-suspend.service` runs:
+battery down. `services/standby/mac-sleep` replaces what `systemd-suspend.service` runs:
 
 - battery at 50 % or more when going to sleep: hibernate after 24 hours;
 - below 50 %: after 3 hours;
@@ -134,7 +134,7 @@ would appear at the power-on after every resume; a small sleep hook sets the fla
 ## Check it
 
 ```sh
-tests/mbp-selftest.sh          # the hib-* checks: swap file, the driver fix, the standby policy
+tests/mac-selftest.sh --only hib          # the hib-* checks: swap file, the driver fix, the standby policy
 ```
 
 and, for the real thing, save your work and run `systemctl hibernate`: the machine powers off; the power button

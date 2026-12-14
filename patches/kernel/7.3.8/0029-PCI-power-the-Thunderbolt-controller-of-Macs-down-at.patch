@@ -1,4 +1,4 @@
-From 1c524e1e2afd5eee467b7ce102d75dc6f5bcd5a7 Mon Sep 17 00:00:00 2001
+From 401538c47f3ed47a27d0147415a686e81f999807 Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Thu, 26 Nov 2026 16:43:39 +0100
 Subject: [PATCH 29/32] PCI: power the Thunderbolt controller of Macs down at
@@ -9,8 +9,9 @@ powered under Linux, plugged or not. On a MacBookPro11,5 this costs about
 3 W at idle, mostly indirectly: the controller sits behind a root port of
 the CPU and, as long as it is powered, the package does not go deeper than
 PC3 with the display on. With its power cut the package spends 86 % of an
-idle desktop in PC6 (package 4.0 W -> 2.8 W, battery 11.7 W -> about 8.5 W),
-which is what macOS achieves on the same machine.
+idle desktop in PC6 (package 4.0 W -> 2.8 W; at the battery, from 11.7 W
+to between 8.0 and 9.7 W depending on the panel brightness), which is
+what macOS achieves on the same machine.
 
 The firmware provides the means, used by macOS:
 methods below the NHI's ACPI companion to cut and restore the power (TRPE,
