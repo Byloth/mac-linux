@@ -1,0 +1,45 @@
+From fe106f5b002ea777bbcbe84cf18f4939511cb140 Mon Sep 17 00:00:00 2001
+From: Matteo Bilotta <me@byloth.dev>
+Date: Sun, 1 Nov 2026 21:04:15 +0100
+Subject: [PATCH 08/32] Bluetooth: btusb: reset Apple Broadcom controllers on
+ command timeout
+
+On a MacBookPro11,5 (05ac:8290, BCM20703A1) about one boot in six the
+controller comes up with its control endpoint not answering: the first
+HCI command of the setup (Reset) is never accepted, it times out after
+2 s ("command 0x0c03 tx timeout", "BCM: Reset failed (-110)") and so does
+every later control request, standard ones included, for the whole
+session. A usbmon capture shows the host requests before that command
+are the same as in good boots, so the controller is already wedged when
+Linux first talks to it; a USB reset (e.g. the one done on resume from
+S3) brings it back.
+
+Set hdev->reset to btusb_reset() for these controllers, as done for
+Intel, Realtek, QCA and MediaTek devices, so the core resets the device
+on a command timeout and the driver binds again to a working controller.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/bluetooth/btusb_main.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/drivers/bluetooth/btusb_main.c b/drivers/bluetooth/btusb_main.c
+index 2cc28d4..05f0c72 100644
+--- a/drivers/bluetooth/btusb_main.c
++++ b/drivers/bluetooth/btusb_main.c
+@@ -4354,6 +4354,12 @@ static int btusb_probe(struct usb_interface *intf,
+ 		hdev->manufacturer = 15;
+ 		hdev->setup = btbcm_setup_apple;
+ 		hdev->set_diag = btusb_bcm_set_diag;
++		/*
++		 * Some boots the controller comes up with its control endpoint
++		 * not answering: the first HCI command (Reset) times out and so
++		 * does every later request. Only a USB reset brings it back.
++		 */
++		hdev->reset = btusb_reset;
+ 
+ 		/* Broadcom LM_DIAG Interface numbers are hardcoded */
+ 		data->diag = usb_ifnum_to_if(data->udev, ifnum_base + 2);
+-- 
+2.56.1
+

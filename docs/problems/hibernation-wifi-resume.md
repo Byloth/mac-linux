@@ -101,7 +101,7 @@ of the chip's state across the image cures it.
 ## Fix
 
 Kernel patch `wifi: brcmfmac: pcie: take the device down for hibernation and probe it again`
-(`patches/kernel/`).
+(`patches/kernel/7.3.8/0032-…`).
 
 For hibernation only, the driver now does what unbinding it does, which is the state known to resume:
 

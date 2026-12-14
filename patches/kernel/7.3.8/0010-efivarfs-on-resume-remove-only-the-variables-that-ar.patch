@@ -1,0 +1,66 @@
+From 3575588a79d6b3418e74d820756f102591465c98 Mon Sep 17 00:00:00 2001
+From: Matteo Bilotta <me@byloth.dev>
+Date: Mon, 2 Nov 2026 10:46:04 +0100
+Subject: [PATCH 10/32] efivarfs: on resume, remove only the variables that are
+ gone
+
+After resume efivarfs resyncs its entries: it asks the firmware the size
+of every variable and removes the entry on any error, then creates the
+entries for the variables it finds by name. Apple's firmware answers the
+size query of gpu-power-prefs-fa4ce28d-b62f-4c99-9cc3-6815686e30f9, a
+variable that exists but cannot be read from the OS, with
+EFI_INVALID_PARAMETER: at every resume the entry is removed and created
+again ("removing variable" / "creating variable"), and for a moment it is
+missing from /sys/firmware/efi/efivars.
+
+Remove an entry only when the firmware says EFI_NOT_FOUND, and leave the
+others (and their size) alone on any other error, e.g. an interrupted
+efivar_lock().
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ fs/efivarfs/super.c | 24 ++++++++++++++----------
+ 1 file changed, 14 insertions(+), 10 deletions(-)
+
+diff --git a/fs/efivarfs/super.c b/fs/efivarfs/super.c
+index 8d33f11..b40bed5 100644
+--- a/fs/efivarfs/super.c
++++ b/fs/efivarfs/super.c
+@@ -492,20 +492,24 @@ static int efivarfs_unfreeze_fs(struct super_block *sb)
+ 		entry = efivar_entry(inode);
+ 
+ 		err = efivar_entry_size(entry, &size);
+-		if (err)
+-			size = 0;
+-		else
+-			size += sizeof(__u32);
+ 
+-		inode_lock(inode);
+-		i_size_write(inode, size);
+-		inode_unlock(inode);
+-
+-		/* The variable doesn't exist anymore, delete it. */
+-		if (!size) {
++		/*
++		 * Only EFI_NOT_FOUND means the variable is gone. Some firmware
++		 * refuses the size query of variables that still exist (e.g.
++		 * Apple's gpu-power-prefs answers EFI_INVALID_PARAMETER); keep
++		 * those, they would only be removed and created again below.
++		 */
++		if (err == -ENOENT) {
+ 			pr_info("efivarfs: removing variable %pd\n", child);
+ 			simple_recursive_removal(child, NULL);
++			continue;
+ 		}
++		if (err)
++			continue;
++
++		inode_lock(inode);
++		i_size_write(inode, size + sizeof(__u32));
++		inode_unlock(inode);
+ 	}
+ 
+ 	efivar_init(efivarfs_check_missing, sb, false);
+-- 
+2.56.1
+

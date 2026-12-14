@@ -1,0 +1,257 @@
+From 94c21025ae8bd30da88375f9e6f1f8ff76466354 Mon Sep 17 00:00:00 2001
+From: Matteo Bilotta <me@byloth.dev>
+Date: Fri, 11 Dec 2026 13:42:46 +0100
+Subject: [PATCH 3/3] systemActions: Add a hibernate action
+
+The session manager can suspend but has no way to hibernate, so the
+shell offers "Suspend" only, also on machines where hibernation is set
+up and works.
+
+Ask logind instead: add CanHibernate and Hibernate to the login manager
+wrapper, and a "hibernate" system action with its can-hibernate
+property, available when logind answers that the machine can hibernate
+(there is somewhere to write the image and a way to resume from it), with
+the same restrictions as suspend on the lock screen and in the login
+screen. Show it in the power menu after "Suspend", and in the search.
+
+logind announces a hibernation with PrepareForSleep like a suspend, so
+the screen is locked the same way.
+
+Italian translation included.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ .../org.freedesktop.login1.Manager.xml        |  6 +++
+ js/misc/loginManager.js                       | 30 ++++++++++++
+ js/misc/systemActions.js                      | 49 +++++++++++++++++++
+ js/ui/status/system.js                        |  5 ++
+ po/it.po                                      | 12 +++++
+ 5 files changed, 102 insertions(+)
+
+diff --git a/data/dbus-interfaces/org.freedesktop.login1.Manager.xml b/data/dbus-interfaces/org.freedesktop.login1.Manager.xml
+index acd49ac..69101d9 100644
+--- a/data/dbus-interfaces/org.freedesktop.login1.Manager.xml
++++ b/data/dbus-interfaces/org.freedesktop.login1.Manager.xml
+@@ -24,6 +24,12 @@
+     <method name="SetRebootToBootLoaderMenu">
+       <arg type="t" direction="in"/>
+     </method>
++    <method name="CanHibernate">
++      <arg type="s" direction="out"/>
++    </method>
++    <method name="Hibernate">
++      <arg type="b" direction="in"/>
++    </method>
+     <signal name="PrepareForSleep">
+       <arg type="b" direction="out"/>
+     </signal>
+diff --git a/js/misc/loginManager.js b/js/misc/loginManager.js
+index da989b5..db3e6fc 100644
+--- a/js/misc/loginManager.js
++++ b/js/misc/loginManager.js
+@@ -186,6 +186,25 @@ class LoginManagerSystemd extends Signals.EventEmitter {
+         this._proxy.SetRebootToBootLoaderMenuAsync(60000000);
+     }
+ 
++    async canHibernate() {
++        let canHibernate, needsAuth;
++
++        try {
++            const [result] = await this._proxy.CanHibernateAsync();
++            needsAuth = result === 'challenge';
++            canHibernate = needsAuth || result === 'yes';
++        } catch {
++            canHibernate = false;
++            needsAuth = false;
++        }
++        return {canHibernate, needsAuth};
++    }
++
++    hibernate() {
++        /* Parameter: interactive, i.e. polkit may ask for authentication */
++        return this._proxy.HibernateAsync(true);
++    }
++
+     async listSessions() {
+         try {
+             const [sessions] = await this._proxy.ListSessionsAsync();
+@@ -260,6 +279,17 @@ class LoginManagerDummy extends Signals.EventEmitter  {
+     setRebootToBootLoaderMenu() {
+     }
+ 
++    canHibernate() {
++        return new Promise(resolve => resolve({
++            canHibernate: false,
++            needsAuth: false,
++        }));
++    }
++
++    hibernate() {
++        return new Promise(resolve => resolve());
++    }
++
+     listSessions() {
+         return new Promise(resolve => resolve([]));
+     }
+diff --git a/js/misc/systemActions.js b/js/misc/systemActions.js
+index 75bada6..5023f45 100644
+--- a/js/misc/systemActions.js
++++ b/js/misc/systemActions.js
+@@ -26,6 +26,7 @@ const RESTART_ACTION_ID          = 'restart';
+ const LOCK_SCREEN_ACTION_ID      = 'lock-screen';
+ const LOGOUT_ACTION_ID           = 'logout';
+ const SUSPEND_ACTION_ID          = 'suspend';
++const HIBERNATE_ACTION_ID        = 'hibernate';
+ const SWITCH_USER_ACTION_ID      = 'switch-user';
+ const LOCK_ORIENTATION_ACTION_ID = 'lock-orientation';
+ const SCREENSHOT_UI_ACTION_ID    = 'open-screenshot-ui';
+@@ -56,6 +57,10 @@ const SystemActions = GObject.registerClass({
+             'can-suspend', null, null,
+             GObject.ParamFlags.READABLE,
+             false),
++        'can-hibernate': GObject.ParamSpec.boolean(
++            'can-hibernate', null, null,
++            GObject.ParamFlags.READABLE,
++            false),
+         'can-lock-screen': GObject.ParamSpec.boolean(
+             'can-lock-screen', null, null,
+             GObject.ParamFlags.READABLE,
+@@ -87,6 +92,8 @@ const SystemActions = GObject.registerClass({
+         this._rebootNeedsAuth = false;
+         this._canHaveSuspend = true;
+         this._suspendNeedsAuth = false;
++        this._canHaveHibernate = false;
++        this._hibernateNeedsAuth = false;
+ 
+         function tokenizeKeywords(keywords) {
+             return keywords.split(';').map(keyword => GLib.str_tokenize_and_fold(keyword, null)).flat(2);
+@@ -133,6 +140,14 @@ const SystemActions = GObject.registerClass({
+             keywords: tokenizeKeywords(_('suspend;sleep')),
+             available: false,
+         });
++        this._actions.set(HIBERNATE_ACTION_ID, {
++            // Translators: The name of the hibernate action in search
++            name: C_('search-result', 'Hibernate'),
++            iconName: 'weather-clear-night-symbolic',
++            // Translators: A list of keywords that match the hibernate action, separated by semicolons
++            keywords: tokenizeKeywords(_('hibernate;hibernation')),
++            available: false,
++        });
+         this._actions.set(SWITCH_USER_ACTION_ID, {
+             // Translators: The name of the switch user action in search
+             name: C_('search-result', 'Switch User'),
+@@ -229,6 +244,10 @@ const SystemActions = GObject.registerClass({
+         return this._actions.get(SUSPEND_ACTION_ID).available;
+     }
+ 
++    get canHibernate() {
++        return this._actions.get(HIBERNATE_ACTION_ID).available;
++    }
++
+     get canLockScreen() {
+         return this._actions.get(LOCK_SCREEN_ACTION_ID).available;
+     }
+@@ -281,6 +300,7 @@ const SystemActions = GObject.registerClass({
+         this._updatePowerOff();
+         this._updateReboot();
+         this._updateSuspend();
++        this._updateHibernate();
+         this._updateMultiUser();
+     }
+ 
+@@ -291,6 +311,7 @@ const SystemActions = GObject.registerClass({
+         this._updateHaveShutdown();
+         this._updateHaveReboot();
+         this._updateHaveSuspend();
++        this._updateHaveHibernate();
+     }
+ 
+     getMatchingActions(terms) {
+@@ -337,6 +358,9 @@ const SystemActions = GObject.registerClass({
+         case SUSPEND_ACTION_ID:
+             this.activateSuspend();
+             break;
++        case HIBERNATE_ACTION_ID:
++            this.activateHibernate();
++            break;
+         case SWITCH_USER_ACTION_ID:
+             this.activateSwitchUser();
+             break;
+@@ -420,6 +444,24 @@ const SystemActions = GObject.registerClass({
+         this.notify('can-suspend');
+     }
+ 
++    // The session manager has no hibernate: ask logind, which knows whether
++    // the machine can do it (a place for the image, a way to resume from it)
++    async _updateHaveHibernate() {
++        const {canHibernate, needsAuth} =
++            await LoginManager.getLoginManager().canHibernate();
++        this._canHaveHibernate = canHibernate;
++        this._hibernateNeedsAuth = needsAuth;
++        this._updateHibernate();
++    }
++
++    _updateHibernate() {
++        const disabled = (Main.sessionMode.isLocked && this._hibernateNeedsAuth) ||
++                       (Main.sessionMode.isGreeter &&
++                        this._loginScreenSettings.get_boolean(DISABLE_RESTART_KEY));
++        this._actions.get(HIBERNATE_ACTION_ID).available = this._canHaveHibernate && !disabled;
++        this.notify('can-hibernate');
++    }
++
+     _updateMultiUser() {
+         this._updateLogout();
+         this._updateSwitchUser();
+@@ -509,6 +551,13 @@ const SystemActions = GObject.registerClass({
+         this._session.SuspendAsync().catch(logErrorUnlessCancelled);
+     }
+ 
++    activateHibernate() {
++        if (!this._actions.get(HIBERNATE_ACTION_ID).available)
++            throw new Error('The hibernate action is not available!');
++
++        LoginManager.getLoginManager().hibernate().catch(logErrorUnlessCancelled);
++    }
++
+     activateScreenshotUI() {
+         if (!this._actions.get(SCREENSHOT_UI_ACTION_ID).available)
+             throw new Error('The screenshot UI action is not available!');
+diff --git a/js/ui/status/system.js b/js/ui/status/system.js
+index 64d2a5e..684d9e2 100644
+--- a/js/ui/status/system.js
++++ b/js/ui/status/system.js
+@@ -184,6 +184,11 @@ class ShutdownItem extends QuickSettingsItem {
+             Main.panel.closeQuickSettings();
+         });
+ 
++        this._addSystemAction(_('Hibernate'), 'can-hibernate', () => {
++            this._systemActions.activateHibernate();
++            Main.panel.closeQuickSettings();
++        });
++
+         this._addSystemAction(_('Restart…'), 'can-restart', () => {
+             this._systemActions.activateRestart();
+             Main.panel.closeQuickSettings();
+diff --git a/po/it.po b/po/it.po
+index 5a8a6f3..0279882 100644
+--- a/po/it.po
++++ b/po/it.po
+@@ -3904,3 +3904,15 @@ msgstr "Audio di sistema"
+ 
+ #~ msgid "%s is now known as %s"
+ #~ msgstr "%s ha cambiato nome in %s"
++
++#. Translators: The name of the hibernate action in search
++msgctxt "search-result"
++msgid "Hibernate"
++msgstr "Iberna"
++
++#. Translators: A list of keywords that match the hibernate action, separated by semicolons
++msgid "hibernate;hibernation"
++msgstr "iberna"
++
++msgid "Hibernate"
++msgstr "Iberna"
+-- 
+2.56.1
+

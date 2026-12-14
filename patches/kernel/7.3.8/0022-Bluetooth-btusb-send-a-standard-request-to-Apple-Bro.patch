@@ -1,0 +1,81 @@
+From cfc28343114a50a1e6038cdb450412c650c8345e Mon Sep 17 00:00:00 2001
+From: Matteo Bilotta <me@byloth.dev>
+Date: Wed, 11 Nov 2026 10:38:19 +0100
+Subject: [PATCH 22/32] Bluetooth: btusb: send a standard request to Apple
+ Broadcom controllers before the first HCI command
+
+On a MacBookPro11,5 (BCM20703A1, 05ac:8290, a composite device with HID
+proxy interfaces) about one boot in five the first HCI command (Reset)
+never completes: the control transfer is not answered and the control
+endpoint stays dead until a USB reset (58 of 295 boots).
+
+The controller is not dead before that command. A user space probe that
+sends GET_STATUS(device) through usbfs before btusb binds gets an answer
+every time, and when a standard request precedes the first HCI command
+the failure does not happen. Series of 20 reboots on the same kernel:
+
+  nothing before the first HCI command:                5/20 boots fail
+  probe from ~3.0 s until btusb binds:                 0/20
+  probe only in the last 0.2-0.45 s (4-9 requests):    0/20
+  one GET_STATUS from btusb_open(), no probe:          0/20
+  the same, repeated:                                  0/20
+
+So a single standard request on the control endpoint right before the
+first class request is enough. Send GET_STATUS when the device is
+opened, before any URB of the HCI path is submitted; usbmon shows it
+0.2 to 2 ms before the HCI Reset.
+
+The module parameter apple_status_first (default on) turns it off, to
+compare.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ drivers/bluetooth/btusb_main.c | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/drivers/bluetooth/btusb_main.c b/drivers/bluetooth/btusb_main.c
+index d5f649c..d2d50f7 100644
+--- a/drivers/bluetooth/btusb_main.c
++++ b/drivers/bluetooth/btusb_main.c
+@@ -37,6 +37,7 @@ static bool enable_autosuspend = IS_ENABLED(CONFIG_BT_HCIBTUSB_AUTOSUSPEND);
+ static bool enable_poll_sync = IS_ENABLED(CONFIG_BT_HCIBTUSB_POLL_SYNC);
+ static bool reset = true;
+ static bool apple_hid_handoff = true;
++static bool apple_status_first = true;
+ 
+ static struct usb_driver btusb_driver;
+ 
+@@ -2053,6 +2054,19 @@ static int btusb_open(struct hci_dev *hdev)
+ 	if (err < 0)
+ 		return err;
+ 
++	/*
++	 * Apple's Broadcom controllers (HID proxy) sometimes stop answering on
++	 * their control endpoint for good when the first request they get after
++	 * a while is an HCI command. A standard request shortly before it
++	 * prevents that: ask for the device status first. The answer does not
++	 * matter.
++	 */
++	if (data->bcm_apple_hid_emulation && apple_status_first) {
++		u16 status;
++
++		usb_get_std_status(data->udev, USB_RECIP_DEVICE, 0, &status);
++	}
++
+ 	/* Patching USB firmware files prior to starting any URBs of HCI path
+ 	 * It is more safe to use USB bulk channel for downloading USB patch
+ 	 */
+@@ -4906,6 +4920,10 @@ MODULE_PARM_DESC(disable_scofix, "Disable fixup of wrong SCO buffer size");
+ module_param(force_scofix, bool, 0644);
+ MODULE_PARM_DESC(force_scofix, "Force fixup of wrong SCO buffers size");
+ 
++module_param(apple_status_first, bool, 0644);
++MODULE_PARM_DESC(apple_status_first,
++		 "Apple Broadcom controllers: send a standard GET_STATUS before the HCI traffic starts (default: true)");
++
+ module_param(apple_hid_handoff, bool, 0644);
+ MODULE_PARM_DESC(apple_hid_handoff,
+ 		 "Apple Broadcom controllers: switch to HID emulation mode at shutdown, as macOS does (default: true)");
+-- 
+2.56.1
+

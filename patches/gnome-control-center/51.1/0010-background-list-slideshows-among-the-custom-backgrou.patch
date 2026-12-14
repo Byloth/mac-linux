@@ -1,0 +1,43 @@
+From e5acaaf8f9afdf65a041a300d651ddbd4a20af92 Mon Sep 17 00:00:00 2001
+From: Matteo Bilotta <me@byloth.dev>
+Date: Fri, 6 Nov 2026 21:07:16 +0100
+Subject: [PATCH 10/11] background: list slideshows among the custom
+ backgrounds
+
+The custom backgrounds section lists the files in the user's backgrounds
+folder (~/.local/share/backgrounds), but only images. GNOME slideshows
+(XML) placed there were ignored, although the chooser shows them fine
+elsewhere, with their thumbnail and the "changes with time" icon.
+
+On the MacBookPro11,5 the mac-daylight service writes its daily
+day/night slideshow there (daylight-YYYYMMDD.xml), made from the light
+and dark images of the wallpaper the user picked. Accept XML files too,
+so it shows up as a custom background, selected while in use, and can be
+removed with its "x" like the others (the service then goes back to the
+plain wallpaper).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ panels/background/bg-recent-source.c | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/panels/background/bg-recent-source.c b/panels/background/bg-recent-source.c
+index 9f8e62e..670b188 100644
+--- a/panels/background/bg-recent-source.c
++++ b/panels/background/bg-recent-source.c
+@@ -72,7 +72,11 @@ add_file_from_info (BgRecentSource *self, GFile *file, GFileInfo *info)
+     content_type = g_file_info_get_content_type (info);
+     mtime = g_file_info_get_attribute_uint64 (info, G_FILE_ATTRIBUTE_TIME_MODIFIED);
+ 
+-    if (!content_type || !g_content_type_is_a (content_type, "image/*"))
++    /* images, and (MacBookPro11,5) GNOME slideshows: XML files such as the daily one mac-daylight writes here */
++    if (!content_type ||
++        (!g_content_type_is_a (content_type, "image/*") &&
++         !(g_content_type_is_a (content_type, "application/xml") &&
++           g_str_has_suffix (g_file_info_get_name (info), ".xml"))))
+         return;
+ 
+     uri = g_file_get_uri (file);
+-- 
+2.56.1
+

@@ -1,0 +1,124 @@
+From d35084a4ae05e763050f4b6ba2bcd95df4241dd3 Mon Sep 17 00:00:00 2001
+From: Matteo Bilotta <me@byloth.dev>
+Date: Mon, 2 Nov 2026 16:27:41 +0100
+Subject: [PATCH 11/32] Bluetooth: btusb: hand Apple Broadcom controllers back
+ in HID emulation mode at shutdown
+
+At shutdown and reboot, macOS's bluetoothd puts the controller back into HID
+emulation (HID proxy) mode with the Broadcom vendor command Enable USB HID
+Emulation (0xfc3b, parameter 0x01), so that the Mac firmware can use
+Bluetooth keyboards and mice before an operating system runs
+(StackManager::shutdownStackForMac, BD_VSC_ENABLE_HID_EMULATION).
+
+Linux leaves the controller in HCI mode. On the MacBookPro11,5 (BCM20703A1,
+05ac:8290) about one boot in three then finds it not answering on its control
+endpoint: the first HCI command times out and only a USB reset brings it
+back. Boots after a macOS session were good 6 times out of 6.
+
+Send the same command from the USB driver's shutdown callback, which runs
+only at system shutdown, reboot and kexec, not when the device is closed:
+Bluetooth turned off at runtime must stay usable.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/bluetooth/btusb_main.c | 49 ++++++++++++++++++++++++++++++++++
+ 1 file changed, 49 insertions(+)
+
+diff --git a/drivers/bluetooth/btusb_main.c b/drivers/bluetooth/btusb_main.c
+index 05f0c72..d5f649c 100644
+--- a/drivers/bluetooth/btusb_main.c
++++ b/drivers/bluetooth/btusb_main.c
+@@ -36,6 +36,7 @@ static bool force_scofix;
+ static bool enable_autosuspend = IS_ENABLED(CONFIG_BT_HCIBTUSB_AUTOSUSPEND);
+ static bool enable_poll_sync = IS_ENABLED(CONFIG_BT_HCIBTUSB_POLL_SYNC);
+ static bool reset = true;
++static bool apple_hid_handoff = true;
+ 
+ static struct usb_driver btusb_driver;
+ 
+@@ -1008,6 +1009,9 @@ struct btusb_data {
+ 
+ 	unsigned long flags;
+ 
++	/* Apple Broadcom: hand the controller back in HID emulation mode at shutdown */
++	bool bcm_apple_hid_emulation;
++
+ 	bool poll_sync;
+ 	int intr_interval;
+ 	struct work_struct  work;
+@@ -4360,6 +4364,7 @@ static int btusb_probe(struct usb_interface *intf,
+ 		 * does every later request. Only a USB reset brings it back.
+ 		 */
+ 		hdev->reset = btusb_reset;
++		data->bcm_apple_hid_emulation = true;
+ 
+ 		/* Broadcom LM_DIAG Interface numbers are hardcoded */
+ 		data->diag = usb_ifnum_to_if(data->udev, ifnum_base + 2);
+@@ -4598,6 +4603,45 @@ err_free_data:
+ 	return err;
+ }
+ 
++/*
++ * Apple Broadcom controllers: at shutdown and reboot, macOS's bluetoothd hands the
++ * controller back to the firmware in HID emulation (HID proxy) mode, with the
++ * Broadcom vendor command Enable USB HID Emulation (0xfc3b, parameter 0x01), so
++ * that the Mac firmware can use Bluetooth keyboards and mice before an OS runs.
++ * Linux left it in HCI mode, and on some of the following boots the controller
++ * did not answer on its control endpoint (MacBookPro11,5, BCM20703A1). Do the
++ * same as macOS. Only here, not when the device is closed: Bluetooth turned off
++ * at runtime must stay usable.
++ */
++static void btusb_shutdown(struct usb_interface *intf)
++{
++	static const u8 cmd[] = { 0x3b, 0xfc, 0x01, 0x01 };
++	struct btusb_data *data = usb_get_intfdata(intf);
++	u8 *buf;
++	int err;
++
++	if (!apple_hid_handoff || !data || intf != data->intf || !data->bcm_apple_hid_emulation)
++		return;
++
++	if (usb_autopm_get_interface(intf) < 0)
++		return;
++
++	buf = kmemdup(cmd, sizeof(cmd), GFP_KERNEL);
++	if (buf) {
++		err = usb_control_msg(data->udev, usb_sndctrlpipe(data->udev, 0),
++				      data->cmdreq, data->cmdreq_type, 0, 0,
++				      buf, sizeof(cmd), USB_CTRL_SET_TIMEOUT);
++		kfree(buf);
++		if (err < 0)
++			bt_dev_warn(data->hdev, "BCM: enabling HID emulation failed (%d)",
++				    err);
++		else
++			msleep(100);	/* it completes in ~40 ms on macOS */
++	}
++
++	usb_autopm_put_interface(intf);
++}
++
+ static void btusb_disconnect(struct usb_interface *intf)
+ {
+ 	struct btusb_data *data = usb_get_intfdata(intf);
+@@ -4840,6 +4884,7 @@ static struct usb_driver btusb_driver = {
+ 	.name		= "btusb",
+ 	.probe		= btusb_probe,
+ 	.disconnect	= btusb_disconnect,
++	.shutdown	= btusb_shutdown,
+ 	.suspend	= pm_ptr(btusb_suspend),
+ 	.resume		= pm_ptr(btusb_resume),
+ 	.id_table	= btusb_table,
+@@ -4861,6 +4906,10 @@ MODULE_PARM_DESC(disable_scofix, "Disable fixup of wrong SCO buffer size");
+ module_param(force_scofix, bool, 0644);
+ MODULE_PARM_DESC(force_scofix, "Force fixup of wrong SCO buffers size");
+ 
++module_param(apple_hid_handoff, bool, 0644);
++MODULE_PARM_DESC(apple_hid_handoff,
++		 "Apple Broadcom controllers: switch to HID emulation mode at shutdown, as macOS does (default: true)");
++
+ module_param(enable_autosuspend, bool, 0644);
+ MODULE_PARM_DESC(enable_autosuspend, "Enable USB autosuspend by default");
+ 
+-- 
+2.56.1
+

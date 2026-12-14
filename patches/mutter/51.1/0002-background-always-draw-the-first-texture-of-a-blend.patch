@@ -1,0 +1,55 @@
+From 8d66d0fa098c9c1dcc21dbbea60e625f36e5b7d8 Mon Sep 17 00:00:00 2001
+From: Matteo Bilotta <me@byloth.dev>
+Date: Fri, 6 Nov 2026 17:40:33 +0100
+Subject: [PATCH 2/3] background: always draw the first texture of a blend
+
+meta_background_get_texture() blends two textures for slideshow
+transitions: texture2 * blend_factor first, then texture1 * (1 -
+blend_factor) added, then the background color under whatever is left
+uncovered. The second step was written as
+
+  bare_region_visible = bare_region_visible || draw_texture (...);
+
+When texture2 has an alpha channel, draw_texture() for it returns TRUE,
+so the || short-circuits and texture1 is never drawn: the transition
+shows texture2 * blend_factor over the background color (black, or the
+configured primary color) instead of the mix. Fedora 44's default
+day/night wallpaper (RGBA JPEG XL, fully opaque) hit this every evening
+and morning: a dark or washed-out desktop for the two hours of the
+transition. RGB images were not affected, since draw_texture() returns
+FALSE for them.
+
+Call draw_texture() unconditionally and then combine its result.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/compositor/meta-background.c | 13 +++++++++----
+ 1 file changed, 9 insertions(+), 4 deletions(-)
+
+diff --git a/src/compositor/meta-background.c b/src/compositor/meta-background.c
+index c2a14a8..f6101d2 100644
+--- a/src/compositor/meta-background.c
++++ b/src/compositor/meta-background.c
+@@ -810,10 +810,15 @@ meta_background_get_texture (MetaBackground       *self,
+           cogl_pipeline_set_layer_wrap_mode (pipeline, 0, get_wrap_mode (self->style));
+           cogl_pipeline_set_layer_max_mipmap_level (pipeline, 0, mipmap_level);
+ 
+-          bare_region_visible = bare_region_visible || draw_texture (self,
+-                                                                     monitor->fbo, pipeline,
+-                                                                     self->texture1, &monitor_area,
+-                                                                     monitor_scale);
++          /* Always draw texture1: with "bare_region_visible || draw_texture ()",
++           * a texture2 with an alpha channel (bare_region_visible already TRUE)
++           * short-circuited the call, so texture1 was never drawn and the blend
++           * showed texture2 * blend_factor over the background color. */
++          if (draw_texture (self,
++                            monitor->fbo, pipeline,
++                            self->texture1, &monitor_area,
++                            monitor_scale))
++            bare_region_visible = TRUE;
+ 
+           g_object_unref (pipeline);
+         }
+-- 
+2.56.1
+

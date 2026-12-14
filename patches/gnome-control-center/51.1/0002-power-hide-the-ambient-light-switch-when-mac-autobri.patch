@@ -1,0 +1,52 @@
+From dfee8a1cea82b0d1ee07c18e50bb7f04a19e9e20 Mon Sep 17 00:00:00 2001
+From: Matteo Bilotta <me@byloth.dev>
+Date: Mon, 2 Nov 2026 14:36:24 +0100
+Subject: [PATCH 02/11] power: hide the ambient light switch when
+ mac-autobrightness is installed
+
+gnome-settings-daemon's automatic brightness is kept off on the
+MacBookPro11,5, where mac-autobrightness does the job and has its own switch
+in the Displays panel. Turning the Power panel switch on would make the two
+fight over the backlight, so hide it when the mac-autobrightness settings
+schema is installed.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ panels/power/cc-power-panel.c | 15 ++++++++++++++-
+ 1 file changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/panels/power/cc-power-panel.c b/panels/power/cc-power-panel.c
+index 8d7cbe7..b5a7f4d 100644
+--- a/panels/power/cc-power-panel.c
++++ b/panels/power/cc-power-panel.c
+@@ -372,13 +372,26 @@ als_row_changed_cb (CcPowerPanel *self)
+     g_settings_set_boolean (self->gsd_settings, "ambient-enabled", enabled);
+ }
+ 
++/* MacBookPro11,5: automatic brightness is done by mac-autobrightness, with its own switch in the Displays
++ * panel; gnome-settings-daemon's ambient light control is kept off and its switch is not shown */
++static gboolean
++mac_autobrightness_installed (void)
++{
++  GSettingsSchemaSource *source = g_settings_schema_source_get_default ();
++  g_autoptr(GSettingsSchema) schema = NULL;
++
++  if (source)
++    schema = g_settings_schema_source_lookup (source, "io.github.byloth.mac-linux.autobrightness", TRUE);
++  return schema != NULL;
++}
++
+ static void
+ als_enabled_state_changed (CcPowerPanel *self)
+ {
+     gboolean enabled;
+     gboolean visible = FALSE;
+ 
+-    if (self->iio_proxy != NULL) {
++    if (self->iio_proxy != NULL && !mac_autobrightness_installed ()) {
+         g_autoptr(GVariant) v = g_dbus_proxy_get_cached_property (self->iio_proxy, "HasAmbientLight");
+         if (v != NULL)
+             visible = g_variant_get_boolean (v);
+-- 
+2.56.1
+

@@ -1,0 +1,45 @@
+From 7100a2d557a51b106c9fb71a7b9c7041fe74c541 Mon Sep 17 00:00:00 2001
+From: Matteo Bilotta <me@byloth.dev>
+Date: Wed, 9 Dec 2026 19:15:42 +0100
+Subject: [PATCH 14/32] ALSA: hda/cs420x: use the MacBookPro11 fixup for the
+ MacBookPro11,4/11,5
+
+The mid-2015 15" MacBook Pro (MacBookPro11,4/11,5) has a CS4208 with codec
+SSID 106b:8000 on an HDA controller whose PCI SSID is the generic 8086:7270.
+Its speaker layout is the MacBookPro11,x one: two stereo pairs on DAC 0x03 ->
+pin 0x12 (tweeters) and DAC 0x04 -> pin 0x13 (woofers), and the 4-channel PCM
+is silent on all four drivers (measured with the internal microphone, also on
+raw ALSA hw).
+
+Nothing in cs4208_mac_fixup_tbl matches this machine, so it gets the default
+GPIO0 fixup. (Until 7.3.8 the table had a PCI SSID entry for 8086:7270,
+"MacBookAir 7,2", which gave it the MacBookAir fixup.) Add a codec SSID entry
+for 106b:8000 with CS4208_MBP11: the same GPIO0 setup plus the S/PDIF switch
+hook and the optional split_speakers parameter, which gives the woofers their
+own PCM for a userspace crossover.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ sound/hda/codecs/cirrus/cs420x.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/sound/hda/codecs/cirrus/cs420x.c b/sound/hda/codecs/cirrus/cs420x.c
+index 9a5beaf..ddfb788 100644
+--- a/sound/hda/codecs/cirrus/cs420x.c
++++ b/sound/hda/codecs/cirrus/cs420x.c
+@@ -599,6 +599,11 @@ static const struct hda_quirk cs4208_mac_fixup_tbl[] = {
+ 	SND_PCI_QUIRK(0x106b, 0x7800, "MacPro 6,1", CS4208_MACMINI),
+ 	SND_PCI_QUIRK(0x106b, 0x7b00, "MacBookPro 12,1", CS4208_MBP11),
+ 	SND_PCI_QUIRK(0x106b, 0x7f00, "iMac 16,1", CS4208_MBP11),
++	/*
++	 * The MacBookPro 11,4/11,5 sits on a controller with the generic PCI
++	 * SSID 8086:7270: match it by its codec SSID
++	 */
++	HDA_CODEC_QUIRK(0x106b, 0x8000, "MacBookPro 11,4/11,5", CS4208_MBP11),
+ 	{} /* terminator */
+ };
+ 
+-- 
+2.56.1
+

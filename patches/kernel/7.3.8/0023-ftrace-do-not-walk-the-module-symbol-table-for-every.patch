@@ -1,0 +1,220 @@
+From 7b83cb9e8fe70a4f6c8b5bdc096e0c049ed367ee Mon Sep 17 00:00:00 2001
+From: Matteo Bilotta <me@byloth.dev>
+Date: Wed, 11 Nov 2026 13:20:12 +0100
+Subject: [PATCH 23/32] ftrace: do not walk the module symbol table for every
+ record when a module is loaded
+
+ftrace_module_enable() calls test_for_valid_rec() for every ftrace record
+of the module that is being loaded, to disable the records of overridden
+weak functions. test_for_valid_rec() uses kallsyms_lookup(), which for a
+module address ends in find_kallsyms_symbol(): a linear walk over the
+whole symbol table of the module (while the module is loading, the full
+ELF symbol table). The cost is records * symbols.
+
+For amdgpu built with Clang ThinLTO that is 17048 records and 82988
+symbols (17326 of them compiler-generated .Ltmp labels): 1.4 billion
+symbol visits. On a MacBookPro11,5 (i7-4980HQ) a function_graph trace of
+load_module() shows 4.47 s in prepare_coming_module() for amdgpu, of which
+23 ms in the module notifiers. ftrace_lock is held all the time, so the
+loads of all other modules wait behind it (4.3 s and 3.6 s in
+mutex_lock() in the same trace); udev's coldplug, and with it the boot,
+stalls for about five seconds. Commit 4099b98203d6 ("ftrace: Fix
+softlockup in ftrace_module_enable") added a cond_resched() for the soft
+lockups this caused, the time is still spent.
+
+Collect the addresses of the module's symbols once, with
+module_kallsyms_on_each_symbol() and the filters find_kallsyms_symbol()
+applies (named symbols that are not mapping symbols), sort them, and test
+each record with a binary search: a record is valid if the closest symbol
+at or before its ip is at most FTRACE_MCOUNT_MAX_OFFSET away. This is the
+answer test_for_valid_rec() gives for a module address. If the array
+cannot be built, fall back to test_for_valid_rec().
+
+The walk takes module_mutex, so it is done before ftrace_lock is taken.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ kernel/trace/ftrace.c | 129 +++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 128 insertions(+), 1 deletion(-)
+
+diff --git a/kernel/trace/ftrace.c b/kernel/trace/ftrace.c
+index 164fbc0..9477ff6 100644
+--- a/kernel/trace/ftrace.c
++++ b/kernel/trace/ftrace.c
+@@ -26,6 +26,7 @@
+ #include <linux/uaccess.h>
+ #include <linux/bsearch.h>
+ #include <linux/module.h>
++#include <linux/module_symbol.h>
+ #include <linux/ftrace.h>
+ #include <linux/sysctl.h>
+ #include <linux/slab.h>
+@@ -4385,6 +4386,114 @@ static int test_for_valid_rec(struct dyn_ftrace *rec)
+ 	return 1;
+ }
+ 
++#ifdef CONFIG_MODULES
++/*
++ * test_for_valid_rec() asks kallsyms for the symbol of one address, and for
++ * a module that is a linear walk over its whole symbol table. Doing it for
++ * every record of a module that is being loaded is quadratic: amdgpu has
++ * about 17000 records and 83000 symbols, that is 1.4 billion symbol visits
++ * (4.5 seconds on a 2.8 GHz Haswell), with ftrace_lock held, so that every
++ * other module load waits behind it.
++ *
++ * Collect the addresses of the module's symbols once, sorted, and test each
++ * record with a binary search instead.
++ */
++struct ftrace_mod_syms {
++	struct module	*mod;
++	unsigned long	*addrs;
++	unsigned int	nr;
++	unsigned int	max;
++};
++
++static int ftrace_mod_syms_add(void *data, const char *name, unsigned long addr)
++{
++	struct ftrace_mod_syms *syms = data;
++
++	/* The symbols find_kallsyms_symbol() does not report either */
++	if (!*name || is_mapping_symbol(name) || !within_module(addr, syms->mod))
++		return 0;
++
++	/* The first pass only counts */
++	if (syms->max) {
++		if (syms->nr == syms->max)
++			return -E2BIG;
++		syms->addrs[syms->nr] = addr;
++	}
++	syms->nr++;
++
++	return 0;
++}
++
++static int ftrace_cmp_addrs(const void *a, const void *b)
++{
++	const unsigned long *x = a, *y = b;
++
++	if (*x < *y)
++		return -1;
++	return *x > *y;
++}
++
++/* Must not be called with ftrace_lock held: the walk takes module_mutex */
++static void ftrace_mod_syms_init(struct ftrace_mod_syms *syms, struct module *mod)
++{
++	memset(syms, 0, sizeof(*syms));
++	syms->mod = mod;
++
++	if (module_kallsyms_on_each_symbol(mod->name, ftrace_mod_syms_add, syms) ||
++	    !syms->nr)
++		return;
++
++	syms->addrs = kvmalloc_array(syms->nr, sizeof(*syms->addrs), GFP_KERNEL);
++	if (!syms->addrs)
++		return;
++
++	syms->max = syms->nr;
++	syms->nr = 0;
++	if (module_kallsyms_on_each_symbol(mod->name, ftrace_mod_syms_add, syms)) {
++		kvfree(syms->addrs);
++		syms->addrs = NULL;
++		return;
++	}
++
++	sort(syms->addrs, syms->nr, sizeof(*syms->addrs), ftrace_cmp_addrs, NULL);
++}
++
++static void ftrace_mod_syms_free(struct ftrace_mod_syms *syms)
++{
++	kvfree(syms->addrs);
++}
++
++/*
++ * The same test as test_for_valid_rec() for a record of the module: the
++ * closest symbol at or before the ip must not be further away than
++ * FTRACE_MCOUNT_MAX_OFFSET. Without the sorted addresses, ask kallsyms.
++ */
++static int test_for_valid_mod_rec(struct ftrace_mod_syms *syms,
++				  struct dyn_ftrace *rec)
++{
++	unsigned int low = 0, high = syms->nr;
++
++	if (!syms->addrs)
++		return test_for_valid_rec(rec);
++
++	/* Find the first address above the ip */
++	while (low < high) {
++		unsigned int mid = low + (high - low) / 2;
++
++		if (syms->addrs[mid] <= rec->ip)
++			low = mid + 1;
++		else
++			high = mid;
++	}
++
++	if (!low || rec->ip - syms->addrs[low - 1] > FTRACE_MCOUNT_MAX_OFFSET) {
++		rec->flags |= FTRACE_FL_DISABLED;
++		return 0;
++	}
++	return 1;
++}
++#endif /* CONFIG_MODULES */
++
+ static struct workqueue_struct *ftrace_check_wq __initdata;
+ static struct work_struct ftrace_check_work __initdata;
+ 
+@@ -4450,6 +4559,19 @@ static inline int test_for_valid_rec(struct dyn_ftrace *rec)
+ 	return 1;
+ }
+ 
++#ifdef CONFIG_MODULES
++struct ftrace_mod_syms { };
++
++static inline void ftrace_mod_syms_init(struct ftrace_mod_syms *syms,
++					struct module *mod) { }
++static inline void ftrace_mod_syms_free(struct ftrace_mod_syms *syms) { }
++static inline int test_for_valid_mod_rec(struct ftrace_mod_syms *syms,
++					 struct dyn_ftrace *rec)
++{
++	return 1;
++}
++#endif
++
+ static inline int print_rec(struct seq_file *m, unsigned long ip)
+ {
+ 	seq_printf(m, "%ps", (void *)ip);
+@@ -8012,9 +8134,12 @@ void ftrace_release_mod(struct module *mod)
+ 
+ void ftrace_module_enable(struct module *mod)
+ {
++	struct ftrace_mod_syms syms;
+ 	struct dyn_ftrace *rec;
+ 	struct ftrace_page *pg;
+ 
++	ftrace_mod_syms_init(&syms, mod);
++
+ 	mutex_lock(&ftrace_lock);
+ 
+ 	if (ftrace_disabled)
+@@ -8050,7 +8175,7 @@ void ftrace_module_enable(struct module *mod)
+ 		cond_resched();
+ 
+ 		/* Weak functions should still be ignored */
+-		if (!test_for_valid_rec(rec)) {
++		if (!test_for_valid_mod_rec(&syms, rec)) {
+ 			/* Clear all other flags. Should not be enabled anyway */
+ 			rec->flags = FTRACE_FL_DISABLED;
+ 			continue;
+@@ -8087,6 +8212,8 @@ void ftrace_module_enable(struct module *mod)
+  out_unlock:
+ 	mutex_unlock(&ftrace_lock);
+ 
++	ftrace_mod_syms_free(&syms);
++
+ 	process_cached_mods(mod->name);
+ }
+ 
+-- 
+2.56.1
+

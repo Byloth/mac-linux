@@ -1,0 +1,154 @@
+From 5f54ade8ee29948685c92925fd05ee4612fe4f8d Mon Sep 17 00:00:00 2001
+From: Matteo Bilotta <me@byloth.dev>
+Date: Fri, 11 Dec 2026 11:31:20 +0100
+Subject: [PATCH 32/32] wifi: brcmfmac: pcie: take the device down for
+ hibernation and probe it again
+
+The driver uses its suspend and resume handlers for hibernation as well:
+the image is taken with the firmware told to enter its D3 substate, and
+on restore brcmf_pcie_pm_leave_D3() decides from the chip's interrupt
+mask whether it is "still up and running".  That question has a meaning
+after a suspend.  An image is resumed after the machine has been powered
+off and started again: the platform firmware, and the kernel that loaded
+the image, have had the chip in between, and nothing of what the driver
+left in it is there.
+
+On a MacBookPro11,5 (BCM43602) resuming such an image hangs the machine:
+after the boot kernel has loaded the image the screen stays black and
+user space never runs again.  It is this driver: with any other device
+unbound before hibernating the hang remains, with only this one unbound
+the image resumes, and binding the driver again afterwards brings the
+interface back.  Where exactly it hangs could not be observed (nothing of
+the resumed kernel reaches the screen or the log).
+
+So do for hibernation what unbinding does, which is known to work: in
+.freeze take the device down as on removal, and in .thaw and .restore
+probe it again, as the resume path already does when the chip has lost
+its power.  The image then holds no state of the chip at all.
+
+A probe that fails after a sleep leaves the device without its driver
+data, which the suspend and resume handlers dereference: make them cope
+with that, the resume handler by trying the probe again.
+
+Tested on a MacBookPro11,5: hibernation to a swap file with every driver
+bound, power-off, power-on, session resumed and the interface back and
+associated a few seconds later; before, a black screen every time.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ .../broadcom/brcm80211/brcmfmac/pcie.c        | 67 ++++++++++++++++---
+ 1 file changed, 58 insertions(+), 9 deletions(-)
+
+diff --git a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c
+index 679dc51..ab3e079 100644
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c
+@@ -2671,6 +2671,8 @@ static int brcmf_pcie_pm_enter_D3(struct device *dev)
+ 	brcmf_dbg(PCIE, "Enter\n");
+ 
+ 	bus = dev_get_drvdata(dev);
++	if (!bus)	/* a probe after sleep has failed */
++		return 0;
+ 	devinfo = bus->bus_priv.pcie->devinfo;
+ 
+ 	brcmf_pcie_fwcon_timer(devinfo, false);
+@@ -2717,16 +2719,33 @@ static bool brcmf_pcie_fw_crashed(struct brcmf_pciedev_info *devinfo)
+ 	       (flags & (BRCMF_PCIE_SHARED_TRAP | BRCMF_PCIE_SHARED_ASSERT));
+ }
+ 
++/* the chip has lost its firmware: remove everything and probe it again */
++static int brcmf_pcie_pm_reprobe(struct brcmf_pciedev_info *devinfo)
++{
++	struct pci_dev *pdev = devinfo->pdev;
++	int err;
++
++	brcmf_chip_detach(devinfo->ci);
++	devinfo->ci = NULL;
++	brcmf_pcie_remove(pdev);
++
++	err = brcmf_pcie_probe(pdev, NULL);
++	if (err)
++		__brcmf_err(NULL, __func__, "probe after resume failed, err=%d\n", err);
++
++	return err;
++}
++
+ static int brcmf_pcie_pm_leave_D3(struct device *dev)
+ {
+ 	struct brcmf_pciedev_info *devinfo;
+ 	struct brcmf_bus *bus;
+-	struct pci_dev *pdev;
+-	int err;
+ 
+ 	brcmf_dbg(PCIE, "Enter\n");
+ 
+ 	bus = dev_get_drvdata(dev);
++	if (!bus)
++		return brcmf_pcie_probe(to_pci_dev(dev), NULL);
+ 	devinfo = bus->bus_priv.pcie->devinfo;
+ 	brcmf_dbg(PCIE, "Enter, dev=%p, bus=%p\n", dev, bus);
+ 
+@@ -2758,14 +2777,43 @@ static int brcmf_pcie_pm_leave_D3(struct device *dev)
+ 	}
+ 
+ cleanup:
+-	brcmf_chip_detach(devinfo->ci);
+-	devinfo->ci = NULL;
+-	pdev = devinfo->pdev;
+-	brcmf_pcie_remove(pdev);
++	return brcmf_pcie_pm_reprobe(devinfo);
++}
++
++/*
++ * Hibernation.  The image is resumed after the machine has been powered off
++ * and started again: the platform firmware, and the kernel that loaded the
++ * image, have had the chip since, and nothing of what this driver left in it
++ * is there.  brcmf_pcie_pm_leave_D3() would decide from the chip's registers
++ * whether it is "still up and running", and resuming an image taken with the
++ * device in the D3 substate hangs the MacBookPro11,5 before any other device
++ * is back.  Do not keep anything across the image: take the device down as on
++ * removal before the snapshot, and probe it again afterwards, both in the
++ * kernel that writes the image (thaw) and in the resumed one (restore).
++ */
++static int brcmf_pcie_pm_freeze(struct device *dev)
++{
++	brcmf_dbg(PCIE, "Enter\n");
++
++	brcmf_pcie_remove(to_pci_dev(dev));
++
++	return 0;
++}
++
++static int brcmf_pcie_pm_restore(struct device *dev)
++{
++	struct pci_dev *pdev = to_pci_dev(dev);
++	int err;
++
++	brcmf_dbg(PCIE, "Enter\n");
++
++	/* a failed thaw or restore of the same sleep has left nothing to do */
++	if (dev_get_drvdata(dev))
++		return 0;
+ 
+ 	err = brcmf_pcie_probe(pdev, NULL);
+ 	if (err)
+-		__brcmf_err(NULL, __func__, "probe after resume failed, err=%d\n", err);
++		__brcmf_err(NULL, __func__, "probe after hibernation failed, err=%d\n", err);
+ 
+ 	return err;
+ }
+@@ -2774,8 +2822,9 @@ cleanup:
+ static const struct dev_pm_ops brcmf_pciedrvr_pm = {
+ 	.suspend = brcmf_pcie_pm_enter_D3,
+ 	.resume = brcmf_pcie_pm_leave_D3,
+-	.freeze = brcmf_pcie_pm_enter_D3,
+-	.restore = brcmf_pcie_pm_leave_D3,
++	.freeze = brcmf_pcie_pm_freeze,
++	.thaw = brcmf_pcie_pm_restore,
++	.restore = brcmf_pcie_pm_restore,
+ };
+ 
+ 
+-- 
+2.56.1
+

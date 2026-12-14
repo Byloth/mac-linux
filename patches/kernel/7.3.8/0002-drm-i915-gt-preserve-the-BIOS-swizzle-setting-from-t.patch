@@ -1,0 +1,54 @@
+From 085ea6c46a79e3c456d01eba09456112d9bb3e3a Mon Sep 17 00:00:00 2001
+From: Matteo Bilotta <me@byloth.dev>
+Date: Sun, 1 Nov 2026 16:35:14 +0100
+Subject: [PATCH 02/32] drm/i915/gt: preserve the BIOS swizzle setting from the
+ start on gen6/7
+
+preserve_bios_swizzle is set by the initial plane setup, after
+detect_bit_6_swizzle() has already chosen a swizzle mode from MAD_DIMM, and
+intel_gt_init_swizzling() then enables DISP_TILE_SURFACE_SWIZZLING. A tiled
+framebuffer written by the firmware without swizzling (the Apple boot logo on
+a MacBookPro11,5) is scrambled in alternate 64-byte rows until it is redrawn.
+
+In detect_bit_6_swizzle() on gen6/7, check DSPCNTR of plane A: if it is
+enabled and tiled, keep the firmware setting right away.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/i915/gt/intel_ggtt_fencing.c | 20 ++++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+
+diff --git a/drivers/gpu/drm/i915/gt/intel_ggtt_fencing.c b/drivers/gpu/drm/i915/gt/intel_ggtt_fencing.c
+index 6efc1ed..8acaee5 100644
+--- a/drivers/gpu/drm/i915/gt/intel_ggtt_fencing.c
++++ b/drivers/gpu/drm/i915/gt/intel_ggtt_fencing.c
+@@ -590,6 +590,26 @@ static void detect_bit_6_swizzle(struct i915_ggtt *ggtt)
+ 		swizzle_x = I915_BIT_6_SWIZZLE_NONE;
+ 		swizzle_y = I915_BIT_6_SWIZZLE_NONE;
+ 	} else if (GRAPHICS_VER(i915) >= 6) {
++		/*
++		 * preserve_bios_swizzle is only set when the initial plane is
++		 * taken over (i915_initial_plane_setup()), which happens during
++		 * display probe, long after this runs from i915_ggtt_init_hw().
++		 * Look at primary plane A directly: if the firmware left a tiled
++		 * framebuffer on screen, keep its swizzling, otherwise enabling
++		 * DISP_TILE_SURFACE_SWIZZLING scrambles it (64-byte chunks swapped
++		 * on alternate lines) until something else is drawn
++		 * (MacBookPro11,5, Haswell, Apple boot logo).
++		 */
++		u32 dspcntr = intel_uncore_read(uncore, _MMIO(0x70180)); /* DSPCNTR(PLANE_A) */
++
++		if ((dspcntr & BIT(31)) && (dspcntr & BIT(10)) &&
++		    !i915->preserve_bios_swizzle) {
++			drm_dbg(&i915->drm,
++				"BIOS left a tiled framebuffer on plane A (DSPCNTR 0x%08x), preserving its swizzling\n",
++				dspcntr);
++			i915->preserve_bios_swizzle = true;
++		}
++
+ 		if (i915->preserve_bios_swizzle) {
+ 			if (intel_uncore_read(uncore, DISP_ARB_CTL) &
+ 			    DISP_TILE_SURFACE_SWIZZLING) {
+-- 
+2.56.1
+

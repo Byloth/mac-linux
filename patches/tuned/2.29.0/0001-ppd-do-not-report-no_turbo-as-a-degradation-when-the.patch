@@ -1,0 +1,102 @@
+From 4b54c56278500a67914b31237786c6ff89eb6d4e Mon Sep 17 00:00:00 2001
+From: Matteo Bilotta <me@byloth.dev>
+Date: Wed, 11 Nov 2026 19:34:21 +0100
+Subject: [PATCH] ppd: do not report no_turbo as a degradation when the TuneD
+ profile asked for it
+
+check_performance_degraded() reports PerformanceDegraded =
+"high-operating-temperature" whenever intel_pstate/no_turbo reads 1. In
+power-profiles-daemon, where this logic comes from, the daemon never
+writes no_turbo itself, so a 1 there means the platform is holding the
+CPU back. With TuneD it does not: the cpu plugin writes no_turbo=1 for
+profiles with boost=0 (or no_turbo=1), and the default power-saver
+mapping, powersave, is such a profile. So on every Intel system the
+power-saver profile makes desktops show "Performance mode temporarily
+disabled due to high operating temperature", and the notice goes away
+as soon as another profile is chosen.
+
+Load the active TuneD profile with TuneD's own profile loader and ignore
+no_turbo when one of its enabled cpu units turns turbo off. The result
+is cached per profile. Check again when TuneD reports a profile change,
+since the meaning of no_turbo depends on the profile.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ tuned/ppd/controller.py | 35 ++++++++++++++++++++++++++++++++++-
+ 1 file changed, 34 insertions(+), 1 deletion(-)
+
+diff --git a/tuned/ppd/controller.py b/tuned/ppd/controller.py
+index 651eb72..d5723f6 100644
+--- a/tuned/ppd/controller.py
++++ b/tuned/ppd/controller.py
+@@ -2,6 +2,9 @@ from tuned import exports, logs
+ from tuned.utils.commands import commands
+ from tuned.consts import PPD_CONFIG_FILE, PPD_BASE_PROFILE_FILE, PPD_API_COMPATIBILITY
+ from tuned.ppd.config import PPDConfig, PPD_PERFORMANCE, PPD_BALANCED, PPD_POWER_SAVER
++from tuned.utils.global_config import GlobalConfig
++import tuned.consts as consts
++import tuned.profiles as profiles
+ 
+ from enum import Enum
+ from random import Random
+@@ -253,6 +256,8 @@ class Controller(exports.interfaces.ExportableInterface):
+         if tuned_profile != self._tuned_interface.active_profile():
+             log.debug("Received a profile change signal from TuneD, but it is not relevant anymore.")
+             return
++        # whether no_turbo means a degradation depends on the profile
++        self.check_performance_degraded()
+         try:
+             ppd_profile = self._config.tuned_to_ppd.get(tuned_profile, self._on_battery)
+         except KeyError:
+@@ -310,12 +315,38 @@ class Controller(exports.interfaces.ExportableInterface):
+                                                                    mask=pyinotify.IN_OPEN | pyinotify.IN_MODIFY | pyinotify.IN_CLOSE_WRITE | pyinotify.IN_CLOSE_NOWRITE,
+                                                                    proc_fun=PlatformProfileEventHandler(self))
+ 
++    def _turbo_disabled_by_profile(self):
++        """
++        Checks whether the active TuneD profile itself turns turbo off (cpu plugin, boost=0 or no_turbo=1).
++        """
++        try:
++            tuned_profile = str(self._tuned_interface.active_profile())
++            if tuned_profile not in self._profile_disables_turbo:
++                if self._profile_loader is None:
++                    config = GlobalConfig()
++                    locator = profiles.Locator(config.get_list(consts.CFG_PROFILE_DIRS, consts.CFG_DEF_PROFILE_DIRS))
++                    self._profile_loader = profiles.Loader(locator, profiles.Factory(), profiles.Merger(), config,
++                                                           profiles.variables.Variables())
++                profile = self._profile_loader.load(tuned_profile.split())
++                self._profile_disables_turbo[tuned_profile] = any(
++                    unit.type == "cpu" and unit.enabled and
++                    (self._cmd.get_bool(unit.options.get("boost", "1")) == "0" or
++                     self._cmd.get_bool(unit.options.get("no_turbo", "0")) == "1")
++                    for unit in profile.units.values())
++            return self._profile_disables_turbo[tuned_profile]
++        except Exception as error:
++            log.debug("Could not tell whether the TuneD profile disables turbo: %s" % error)
++            return False
++
+     def check_performance_degraded(self):
+         """
+         Checks the current performance degradation status and sends a signal if it changed.
+         """
+         performance_degraded = PerformanceDegraded.NONE
+-        if os.path.exists(NO_TURBO_PATH) and self._cmd.read_file(NO_TURBO_PATH).strip() == "1":
++        # no_turbo set by the platform means the CPU is being held back, but TuneD profiles
++        # (e.g. powersave, boost=0) set it too: that is the requested behavior, not a degradation
++        if os.path.exists(NO_TURBO_PATH) and self._cmd.read_file(NO_TURBO_PATH).strip() == "1" and \
++                not self._turbo_disabled_by_profile():
+             performance_degraded = PerformanceDegraded.HIGH_OPERATING_TEMPERATURE
+         if os.path.exists(LAP_MODE_PATH) and self._cmd.read_file(LAP_MODE_PATH).strip() == "1":
+             performance_degraded = PerformanceDegraded.LAP_DETECTED
+@@ -382,6 +413,8 @@ class Controller(exports.interfaces.ExportableInterface):
+         self._active_profile = None
+         self._profile_holds = ProfileHoldManager(self)
+         self._performance_degraded = PerformanceDegraded.NONE
++        self._profile_loader = None
++        self._profile_disables_turbo = {}
+         self.check_performance_degraded()
+         self._config = PPDConfig(PPD_CONFIG_FILE, self._tuned_interface)
+         self._setup_battery_signaling()
+-- 
+2.56.0
+

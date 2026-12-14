@@ -1,0 +1,67 @@
+From 3fd18e327248bc2b816e72b0c5e45aba94b6b6ee Mon Sep 17 00:00:00 2001
+From: Matteo Bilotta <me@byloth.dev>
+Date: Mon, 2 Nov 2026 10:45:50 +0100
+Subject: [PATCH 09/32] x86/smpboot: do not delay the AP cache setup on resume
+ on MacBookPro11,5
+
+On resume from S3, arch_thaw_secondary_cpus_begin() delays the MTRR/PAT
+setup of the secondary CPUs until all of them are online
+(set_cache_aps_delayed_init(true), done by cache_aps_init() at the end),
+relying on the firmware having programmed their MTRRs. The MacBookPro11,5
+firmware does not: every secondary CPU except the boot CPU's sibling runs
+uncached until the end of the thaw, each takes 0.6-6 s to come online and
+the resume takes 6-45 s.
+
+Skip the delay on this machine, so that every CPU sets up MTRR/PAT as soon
+as it comes online (cache_ap_online(), as on CPU hotplug). The seven
+secondary CPUs then come up in about 70 ms in all.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ arch/x86/kernel/smpboot.c | 21 +++++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+
+diff --git a/arch/x86/kernel/smpboot.c b/arch/x86/kernel/smpboot.c
+index ba01a9e..93afe8a 100644
+--- a/arch/x86/kernel/smpboot.c
++++ b/arch/x86/kernel/smpboot.c
+@@ -39,6 +39,7 @@
+ 
+ #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
+ 
++#include <linux/dmi.h>
+ #include <linux/init.h>
+ #include <linux/smp.h>
+ #include <linux/export.h>
+@@ -1251,8 +1252,28 @@ void __init native_smp_prepare_cpus(unsigned int max_cpus)
+ 	snp_set_wakeup_secondary_cpu();
+ }
+ 
++/*
++ * On resume the MTRR/PAT setup of the secondary CPUs is normally delayed until
++ * all of them are online, relying on the firmware having programmed their MTRRs
++ * already. Some firmware does not: each secondary CPU then runs uncached until
++ * the end of the thaw and takes seconds to come online. On these machines let
++ * every CPU set up MTRR/PAT as soon as it comes online, as on CPU hotplug.
++ */
++static const struct dmi_system_id cache_aps_no_delayed_init[] = {
++	{
++		.ident = "Apple MacBookPro11,5",
++		.matches = {
++			DMI_MATCH(DMI_SYS_VENDOR, "Apple Inc."),
++			DMI_MATCH(DMI_PRODUCT_NAME, "MacBookPro11,5"),
++		},
++	},
++	{ }
++};
++
+ void arch_thaw_secondary_cpus_begin(void)
+ {
++	if (dmi_check_system(cache_aps_no_delayed_init))
++		return;
+ 	set_cache_aps_delayed_init(true);
+ }
+ 
+-- 
+2.56.1
+

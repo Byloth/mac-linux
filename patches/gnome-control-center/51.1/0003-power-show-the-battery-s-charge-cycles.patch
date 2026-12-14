@@ -1,0 +1,83 @@
+From 57d2883abf0a9a53558fcfb67cfaf061e2e0125a Mon Sep 17 00:00:00 2001
+From: Matteo Bilotta <me@byloth.dev>
+Date: Mon, 2 Nov 2026 15:03:50 +0100
+Subject: [PATCH 03/11] power: show the battery's charge cycles
+
+macOS shows the battery cycle count, one of the first things users check
+about a laptop battery. UPower already reports it (ChargeCycles, from the
+kernel's cycle_count): when there is a single battery and the value is known,
+add a "Charge Cycles" row to the battery level box, with the number at the
+end of the row like the charge percentage above it. The battery list sort
+function now keeps such non-battery rows last.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ panels/power/cc-power-panel.c | 33 +++++++++++++++++++++++++++++++--
+ 1 file changed, 31 insertions(+), 2 deletions(-)
+
+diff --git a/panels/power/cc-power-panel.c b/panels/power/cc-power-panel.c
+index b5a7f4d..dad7543 100644
+--- a/panels/power/cc-power-panel.c
++++ b/panels/power/cc-power-panel.c
+@@ -130,6 +130,28 @@ add_battery (CcPowerPanel *self, UpDevice *device, gboolean primary)
+     gtk_widget_set_visible (GTK_WIDGET (self->battery_section), TRUE);
+ }
+ 
++/* The battery's charge cycles, as macOS shows them, in the same box as the battery level: title on the left,
++ * number at the end of the row (UPower ChargeCycles, from the kernel's cycle_count; -1 when unknown). */
++static void
++add_battery_cycles (CcPowerPanel *self, UpDevice *device)
++{
++  gint cycles = -1;
++  GtkWidget *row, *label;
++  g_autofree gchar *text = NULL;
++
++  g_object_get (device, "charge-cycles", &cycles, NULL);
++  if (cycles < 0)
++    return;
++
++  text = g_strdup_printf ("%d", cycles);
++  row = adw_action_row_new ();
++  adw_preferences_row_set_title (ADW_PREFERENCES_ROW (row), _("Charge Cycles"));
++  label = gtk_label_new (text);
++  gtk_widget_set_valign (label, GTK_ALIGN_CENTER);
++  adw_action_row_add_suffix (ADW_ACTION_ROW (row), label);
++  gtk_list_box_append (self->battery_listbox, row);
++}
++
+ static void
+ add_device (CcPowerPanel *self, UpDevice *device)
+ {
+@@ -309,6 +331,7 @@ up_client_changed (CcPowerPanel *self)
+             add_battery (self, device, TRUE);
+         } else if (kind == UP_DEVICE_KIND_BATTERY && is_power_supply && !on_ups && n_batteries == 1) {
+             add_battery (self, device, TRUE);
++            add_battery_cycles (self, device);
+         } else if (kind == UP_DEVICE_KIND_BATTERY && is_power_supply) {
+             add_battery (self, device, FALSE);
+         } else {
+@@ -1114,13 +1137,19 @@ setup_general_section (CcPowerPanel *self)
+ static gint
+ battery_sort_func (GtkListBoxRow *a, GtkListBoxRow *b, gpointer data)
+ {
+-    CcBatteryRow *row_a = CC_BATTERY_ROW (a);
+-    CcBatteryRow *row_b = CC_BATTERY_ROW (b);
++    CcBatteryRow *row_a;
++    CcBatteryRow *row_b;
+     gboolean a_primary;
+     gboolean b_primary;
+     UpDeviceKind a_kind;
+     UpDeviceKind b_kind;
+ 
++    /* rows that are not batteries (charge cycles) go last */
++    if (!CC_IS_BATTERY_ROW (a) || !CC_IS_BATTERY_ROW (b))
++        return (gint) !CC_IS_BATTERY_ROW (a) - (gint) !CC_IS_BATTERY_ROW (b);
++
++    row_a = CC_BATTERY_ROW (a);
++    row_b = CC_BATTERY_ROW (b);
+     a_primary = cc_battery_row_get_primary (row_a);
+     b_primary = cc_battery_row_get_primary (row_b);
+ 
+-- 
+2.56.1
+

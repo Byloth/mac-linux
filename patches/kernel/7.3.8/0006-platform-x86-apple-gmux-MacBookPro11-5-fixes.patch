@@ -1,0 +1,378 @@
+From ea6b93c257bae86b9b6c1fa5512ccd6613932bd3 Mon Sep 17 00:00:00 2001
+From: Matteo Bilotta <me@byloth.dev>
+Date: Sun, 1 Nov 2026 16:35:14 +0100
+Subject: [PATCH 06/32] platform/x86: apple-gmux: MacBookPro11,5 fixes
+
+- Wait for the discrete GPU to be ready after powering it on.
+- Runtime PM friendly resume: power the dGPU back only if the PM core needs it.
+- External display hotplug while the dGPU is off: wake it on the gmux hotplug
+  interrupt.
+- Perceptual backlight scale (0..1024) with the panel curve macOS uses on
+  MacBookPro11,5; positions below one macOS fine step turn the backlight off;
+  read back the written position.
+- Log the firmware backlight level at probe.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/platform/x86/apple-gmux.c | 246 +++++++++++++++++++++++++++++-
+ 1 file changed, 243 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/platform/x86/apple-gmux.c b/drivers/platform/x86/apple-gmux.c
+index 9c728ac..bda5759 100644
+--- a/drivers/platform/x86/apple-gmux.c
++++ b/drivers/platform/x86/apple-gmux.c
+@@ -20,6 +20,8 @@
+ #include <linux/slab.h>
+ #include <linux/delay.h>
+ #include <linux/pci.h>
++#include <linux/dmi.h>
++#include <linux/pm_runtime.h>
+ #include <linux/vga_switcheroo.h>
+ #include <linux/debugfs.h>
+ #include <acpi/video.h>
+@@ -78,6 +80,11 @@ struct apple_gmux_data {
+ 	/* debugfs data */
+ 	u8 selected_port;
+ 	struct dentry *debug_dentry;
++
++	/* orders dGPU suspend/resume after gmux (consumer: dGPU, supplier: gmux) */
++	struct device_link *dis_link;
++	/* hardware maximum when the perceptual panel curve is in use, else 0 */
++	u32 curve_hw_max;
+ };
+ 
+ static struct apple_gmux_data *apple_gmux_data;
+@@ -333,11 +340,88 @@ static void gmux_write32(struct apple_gmux_data *gmux_data, int port,
+  * .. _TI LP8545: https://www.ti.com/lit/ds/symlink/lp8545.pdf
+  */
+ 
++/*
++ * Perceptual brightness, as on macOS. The gmux register is linear in light
++ * output, so a linear slider is far too bright over most of its range. macOS
++ * maps its slider ("brightness", 0..1024) to the panel's linear level
++ * ("linear-brightness", 0..993) with a curve that depends on the panel. Measured
++ * on a MacBookPro11,5 (panel 0x610/0xa02f): the linear level follows the table
++ * below interpolated at brightness/64 within +-1.5/993 over 77 points; 0 is
++ * off, the lowest lit level is 16. With the curve, the backlight device exposes
++ * that perceptual scale (max 1024) and the driver converts it, so GNOME's
++ * slider, the brightness keys and systemd-backlight all behave like macOS.
++ *
++ * Off: macOS turns the backlight off at the bottom of its slider (F1 to the
++ * minimum gives 0) and its first step up lights it at 17/993. Positions below
++ * one macOS fine step (Option+Shift+F1/F2, 16/1024) are off here too, so a
++ * desktop slider that stops at 1% (GNOME writes 10) also turns the panel off.
++ */
++static const u16 gmux_panel_curve_mbp11_5[17] = {
++	0, 16, 27, 40, 57, 79, 105, 138, 178, 226, 285, 355, 440, 543, 667, 817, 993
++};
++#define GMUX_CURVE_MAX		1024	/* perceptual scale (macOS "brightness") */
++#define GMUX_CURVE_LINEAR_MAX	993	/* macOS "linear-brightness" at full scale */
++#define GMUX_CURVE_LINEAR_MIN	16	/* lowest lit level */
++#define GMUX_CURVE_OFF_BELOW	16	/* one macOS fine step: below it, off */
++
++static bool perceptual = true;
++module_param(perceptual, bool, 0444);
++MODULE_PARM_DESC(perceptual,
++		 "Perceptual brightness scale with the panel curve of macOS (MacBookPro11,5 panel only; default: true)");
++
++/* perceptual 0..1024 -> raw register value 0..hw_max */
++static u32 gmux_curve_to_raw(struct apple_gmux_data *gmux_data, u32 p)
++{
++	const u16 *t = gmux_panel_curve_mbp11_5;
++	u32 i, frac, lin;
++
++	if (p < GMUX_CURVE_OFF_BELOW)
++		return 0;
++	p = min_t(u32, p, GMUX_CURVE_MAX);
++	i = min_t(u32, p / 64, 15);
++	frac = p - i * 64;				/* 0..64 */
++	lin = t[i] * 64 + (t[i + 1] - t[i]) * frac;	/* linear level * 64 */
++	lin = max_t(u32, lin, GMUX_CURVE_LINEAR_MIN * 64);
++	return DIV_ROUND_CLOSEST((u64)lin * gmux_data->curve_hw_max,
++				 GMUX_CURVE_LINEAR_MAX * 64);
++}
++
++/* raw register value -> perceptual 0..1024 (inverse, for reading back) */
++static u32 gmux_raw_to_curve(struct apple_gmux_data *gmux_data, u32 raw)
++{
++	const u16 *t = gmux_panel_curve_mbp11_5;
++	u32 i, lin;
++
++	if (!raw)
++		return 0;
++	/* linear level * 64 */
++	lin = DIV_ROUND_CLOSEST((u64)raw * GMUX_CURVE_LINEAR_MAX * 64,
++				gmux_data->curve_hw_max);
++	for (i = 0; i < 16; i++)
++		if (lin <= t[i + 1] * 64)
++			break;
++	if (i == 16)
++		return GMUX_CURVE_MAX;
++	return max_t(u32, 1, i * 64 + DIV_ROUND_CLOSEST((lin - min_t(u32, lin, t[i] * 64)) * 64,
++							(t[i + 1] - t[i]) * 64));
++}
++
+ static int gmux_get_brightness(struct backlight_device *bd)
+ {
+ 	struct apple_gmux_data *gmux_data = bl_get_data(bd);
+-	return gmux_read32(gmux_data, GMUX_PORT_BRIGHTNESS) &
+-	       GMUX_BRIGHTNESS_MASK;
++	u32 raw = gmux_read32(gmux_data, GMUX_PORT_BRIGHTNESS) &
++		  GMUX_BRIGHTNESS_MASK;
++
++	if (!gmux_data->curve_hw_max)
++		return raw;
++	/*
++	 * Several positions map to one register value (all of 0..15 are off):
++	 * report the position last written if the register still matches it,
++	 * so readers see back exactly what they set.
++	 */
++	if (gmux_curve_to_raw(gmux_data, bd->props.brightness) == raw)
++		return bd->props.brightness;
++	return gmux_raw_to_curve(gmux_data, raw);
+ }
+ 
+ static int gmux_update_status(struct backlight_device *bd)
+@@ -345,6 +429,8 @@ static int gmux_update_status(struct backlight_device *bd)
+ 	struct apple_gmux_data *gmux_data = bl_get_data(bd);
+ 	u32 brightness = backlight_get_brightness(bd);
+ 
++	if (gmux_data->curve_hw_max)
++		brightness = gmux_curve_to_raw(gmux_data, brightness);
+ 	gmux_write32(gmux_data, GMUX_PORT_BRIGHTNESS, brightness);
+ 
+ 	return 0;
+@@ -507,6 +593,8 @@ static int gmux_switch_ddc(enum vga_switcheroo_client_id id)
+  * core voltage, VRAM and PCIe.
+  */
+ 
++static void gmux_wait_for_discrete_ready(void);
++
+ static int gmux_set_discrete_state(struct apple_gmux_data *gmux_data,
+ 				   enum vga_switcheroo_state state)
+ {
+@@ -529,6 +617,18 @@ static int gmux_set_discrete_state(struct apple_gmux_data *gmux_data,
+ 						       msecs_to_jiffies(200)))
+ 		pr_warn("Timeout waiting for gmux switch to complete\n");
+ 
++	/*
++	 * After gmux powers the discrete GPU up, the PCIe link needs time to
++	 * train and the device needs time to become ready (measured on a
++	 * MacBookPro11,5: ~66 ms to link up, ~73 ms until config space reads
++	 * back). Nothing else waits for this, so the GPU driver's resume path
++	 * would touch an inaccessible device ("Unable to change power state
++	 * from D3cold to D0, device inaccessible") and fail to reinitialize it.
++	 */
++	if (state == VGA_SWITCHEROO_ON) {
++		gmux_wait_for_discrete_ready();
++	}
++
+ 	return 0;
+ }
+ 
+@@ -556,6 +656,60 @@ static enum vga_switcheroo_client_id gmux_get_client_id(struct pci_dev *pdev)
+ 		return VGA_SWITCHEROO_DIS;
+ }
+ 
++#define GMUX_DISCRETE_READY_TIMEOUT_MS	1000
++#define GMUX_DISCRETE_READY_POLL_MS	5
++
++/* Returns the discrete GPU with a reference held, or NULL. */
++static struct pci_dev *gmux_get_discrete_pdev(void)
++{
++	struct pci_dev *pdev = NULL;
++
++	while ((pdev = pci_get_base_class(PCI_BASE_CLASS_DISPLAY, pdev))) {
++		if (gmux_get_client_id(pdev) == VGA_SWITCHEROO_DIS)
++			return pdev;
++	}
++	return NULL;
++}
++
++static void gmux_wait_for_discrete_ready(void)
++{
++	struct pci_dev *pdev;
++	unsigned long start = jiffies;
++	unsigned long timeout = start +
++		msecs_to_jiffies(GMUX_DISCRETE_READY_TIMEOUT_MS);
++
++	pdev = gmux_get_discrete_pdev();
++	if (!pdev)
++		return;
++
++	while (!pci_device_is_present(pdev)) {
++		if (time_after(jiffies, timeout)) {
++			pci_warn(pdev, "not accessible %u ms after gmux power-up completed\n",
++				 GMUX_DISCRETE_READY_TIMEOUT_MS);
++			goto out;
++		}
++		msleep(GMUX_DISCRETE_READY_POLL_MS);
++	}
++	pci_dbg(pdev, "accessible %u ms after gmux power-up completed\n",
++		 jiffies_to_msecs(jiffies - start));
++out:
++	pci_dev_put(pdev);
++}
++
++/* Discrete GPU runtime PM enabled and marked active: the PM core resumed it. */
++static bool gmux_discrete_resumed_by_pm_core(void)
++{
++	struct pci_dev *dis = gmux_get_discrete_pdev();
++	bool ret;
++
++	if (!dis)
++		return false;
++	ret = pm_runtime_enabled(&dis->dev) && pm_runtime_active(&dis->dev) &&
++	      dis->current_state == PCI_D0;
++	pci_dev_put(dis);
++	return ret;
++}
++
+ static const struct vga_switcheroo_handler gmux_handler_no_ddc = {
+ 	.switchto = gmux_switchto,
+ 	.power_state = gmux_set_power_state,
+@@ -660,6 +814,26 @@ static void gmux_clear_interrupts(struct apple_gmux_data *gmux_data)
+ 		acpi_execute_simple_method(gmux_data->dhandle, "GMSP", 0);
+ }
+ 
++static struct pci_dev *gmux_get_discrete_pdev(void);
++
++/*
++ * Display hotplug (HDMI or Thunderbolt/DP, wired to the discrete GPU on
++ * MacBookPro11,x): gmux sees the HPD of all connectors and interrupts. With
++ * the discrete GPU powered off by runtime PM nobody else notices, so wake it:
++ * its driver detects the outputs on resume and stays awake while a display is
++ * connected (amdgpu runtime idle check), then autosuspends after unplug.
++ */
++static void gmux_hotplug_wake_discrete(void)
++{
++	struct pci_dev *dis = gmux_get_discrete_pdev();
++
++	if (!dis)
++		return;
++	pci_dbg(dis, "gmux display hotplug: waking the discrete GPU to detect outputs\n");
++	pm_request_resume(&dis->dev);
++	pci_dev_put(dis);
++}
++
+ static void gmux_notify_handler(acpi_handle device, u32 value, void *context)
+ {
+ 	u8 status;
+@@ -673,8 +847,13 @@ static void gmux_notify_handler(acpi_handle device, u32 value, void *context)
+ 	gmux_clear_interrupts(gmux_data);
+ 	gmux_enable_interrupts(gmux_data);
+ 
++	pr_debug("interrupt: status %#x\n", status);
++
+ 	if (status & GMUX_INTERRUPT_STATUS_POWER)
+ 		complete(&gmux_data->powerchange_done);
++
++	if (status & GMUX_INTERRUPT_STATUS_HOTPLUG)
++		gmux_hotplug_wake_discrete();
+ }
+ 
+ /**
+@@ -765,10 +944,42 @@ static int gmux_resume(struct device *dev)
+ 	struct pnp_dev *pnp = to_pnp_dev(dev);
+ 	struct apple_gmux_data *gmux_data = pnp_get_drvdata(pnp);
+ 
++	u8 pwr;
++
+ 	gmux_enable_interrupts(gmux_data);
+ 	gmux_write_switch_state(gmux_data);
+-	if (gmux_data->power_state == VGA_SWITCHEROO_OFF)
++
++	/*
++	 * Only an OFF state used to be restored, assuming the firmware powers
++	 * the discrete GPU up on wake. On a MacBookPro11,5, after a suspend
++	 * cycle with the discrete GPU off, the next resume with it on leaves it
++	 * unusable (radeon: config space reads all ones; amdgpu: MC hangs).
++	 * Check the actual power state and restore ON as well.
++	 */
++	pwr = gmux_read8(gmux_data, GMUX_PORT_DISCRETE_POWER);
++	pr_debug("resume: discrete power port 0x%02x, expected %s\n", pwr,
++		gmux_data->power_state == VGA_SWITCHEROO_ON ? "on" : "off");
++	/*
++	 * Runtime PM (amdgpu with the gmux as PX): a discrete GPU left powered
++	 * off across the sleep is still runtime suspended here. If instead the
++	 * PM core resumed it ("must resume", e.g. forced by a child or a
++	 * consumer), it was restored while the firmware had it powered: cutting
++	 * the power now would leave it marked active but dead. Keep it powered;
++	 * the driver brings it up and the next runtime suspend powers it down.
++	 */
++	if (gmux_data->power_state == VGA_SWITCHEROO_OFF && pwr == 3 &&
++	    gmux_discrete_resumed_by_pm_core()) {
++		pr_warn("resume: discrete GPU resumed by the PM core while meant to be off, keeping it powered\n");
++		gmux_data->power_state = VGA_SWITCHEROO_ON;
++		gmux_wait_for_discrete_ready();
++		return 0;
++	}
++
++	/* the firmware powers the discrete GPU up on wake even if it was off */
++	if (gmux_data->power_state == VGA_SWITCHEROO_OFF) {
+ 		gmux_set_discrete_state(gmux_data, gmux_data->power_state);
++	} else if (pwr != 3)
++		gmux_set_discrete_state(gmux_data, VGA_SWITCHEROO_ON);
+ 	return 0;
+ }
+ 
+@@ -884,6 +1095,14 @@ get_version:
+ 		if (WARN_ON(props.max_brightness > GMUX_MAX_BRIGHTNESS))
+ 			props.max_brightness = GMUX_MAX_BRIGHTNESS;
+ 
++		/* macOS panel curve: only for the panel it was measured on */
++		if (perceptual && type == APPLE_GMUX_TYPE_INDEXED &&
++		    dmi_match(DMI_PRODUCT_NAME, "MacBookPro11,5")) {
++			gmux_data->curve_hw_max = props.max_brightness;
++			props.max_brightness = GMUX_CURVE_MAX;
++			props.scale = BACKLIGHT_SCALE_NON_LINEAR;
++		}
++
+ 		bdev = backlight_device_register("gmux_backlight", &pnp->dev,
+ 						 gmux_data, &gmux_bl_ops, &props);
+ 		if (IS_ERR(bdev)) {
+@@ -893,6 +1112,11 @@ get_version:
+ 
+ 		gmux_data->bdev = bdev;
+ 		bdev->props.brightness = gmux_get_brightness(bdev);
++		/* what the firmware left (from the EFI variable backlight-level), before Linux restores its own */
++		pr_info("firmware backlight level: %d/%d (register %u/%u)\n",
++			bdev->props.brightness, bdev->props.max_brightness,
++			gmux_read32(gmux_data, GMUX_PORT_BRIGHTNESS) & GMUX_BRIGHTNESS_MASK,
++			gmux_data->curve_hw_max ?: bdev->props.max_brightness);
+ 		backlight_update_status(bdev);
+ 	}
+ 
+@@ -960,6 +1184,20 @@ get_version:
+ 	}
+ 
+ 	gmux_init_debugfs(gmux_data);
++
++	{
++		struct pci_dev *dis = gmux_get_discrete_pdev();
++
++		if (dis) {
++			gmux_data->dis_link = device_link_add(&dis->dev, &pnp->dev,
++							      DL_FLAG_STATELESS);
++			if (gmux_data->dis_link)
++				pci_info(dis, "suspend/resume ordered after gmux\n");
++			else
++				pci_warn(dis, "failed to link to gmux\n");
++			pci_dev_put(dis);
++		}
++	}
+ 	return 0;
+ 
+ err_register_handler:
+@@ -991,6 +1229,8 @@ static void gmux_remove(struct pnp_dev *pnp)
+ {
+ 	struct apple_gmux_data *gmux_data = pnp_get_drvdata(pnp);
+ 
++	if (gmux_data->dis_link)
++		device_link_del(gmux_data->dis_link);
+ 	gmux_fini_debugfs(gmux_data);
+ 	vga_switcheroo_unregister_handler();
+ 	gmux_disable_interrupts(gmux_data);
+-- 
+2.56.1
+

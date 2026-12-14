@@ -1,0 +1,405 @@
+From c829ce21b1953ffe319f5b7efc91cf6f8cf75955 Mon Sep 17 00:00:00 2001
+From: Matteo Bilotta <me@byloth.dev>
+Date: Mon, 2 Nov 2026 15:03:19 +0100
+Subject: [PATCH 01/11] display: add brightness, automatic brightness and
+ learned brightness reset
+
+Add one group to the Displays panel, as macOS has it:
+- a slider for the built-in panel brightness: it reads the value from the
+  kernel backlight (udev change events, so it follows the keys, the quick
+  settings slider and automatic brightness) and writes it through mutter's
+  SetBacklight, like the Shell; a move is announced on the session bus
+  (io.github.byloth.MacLinux.Brightness.UserChanged) so automatic brightness
+  learns from it as from the keys;
+- the automatic brightness switch, which on the MacBookPro11,5 drives
+  mac-autobrightness (macOS-like curve learned from the user's corrections)
+  instead of gnome-settings-daemon;
+- a button that resets the learned curve to the defaults.
+The switch and the reset row are backed by the
+io.github.byloth.mac-linux.autobrightness schema and hidden when it is not
+installed; the slider is shown when mutter reports a backlight.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ panels/display/cc-display-panel.blp |  49 ++++++
+ panels/display/cc-display-panel.c   | 247 ++++++++++++++++++++++++++++
+ panels/display/meson.build          |   1 +
+ 3 files changed, 297 insertions(+)
+
+diff --git a/panels/display/cc-display-panel.blp b/panels/display/cc-display-panel.blp
+index 010df7b..3d7dc86 100644
+--- a/panels/display/cc-display-panel.blp
++++ b/panels/display/cc-display-panel.blp
+@@ -105,6 +105,55 @@ template $CcDisplayPanel: $CcPanel {
+         visible: false;
+       }
+ 
++      /* Built-in panel brightness: slider, automatic brightness switch (mac-autobrightness, MacBookPro11,5)
++         and reset of the brightness it learned. The slider is shown when mutter controls a backlight, the
++         other two rows when the io.github.byloth.mac-linux.autobrightness schema is installed. */
++      Adw.PreferencesGroup brightness_group {
++        visible: false;
++
++        Adw.ActionRow brightness_row {
++          title: _("_Brightness");
++          use-underline: true;
++          activatable-widget: brightness_scale;
++          visible: false;
++
++          [suffix]
++          Scale brightness_scale {
++            hexpand: true;
++
++            adjustment: Adjustment {
++              lower: 0;
++              upper: 1;
++              step-increment: 1;
++              page-increment: 32;
++            };
++
++            value-changed => $on_brightness_scale_changed_cb(template);
++          }
++        }
++
++        Adw.SwitchRow auto_brightness_row {
++          title: _("A_utomatic Screen Brightness");
++          subtitle: _("Adjust screen brightness to the surrounding light");
++          use-underline: true;
++          visible: false;
++        }
++
++        Adw.ActionRow learned_brightness_row {
++          title: _("Learned Brightness");
++          subtitle: _("Brightness changes made by hand teach automatic brightness");
++          visible: false;
++
++          [suffix]
++          Button reset_brightness_button {
++            label: _("_Reset");
++            use-underline: true;
++            valign: center;
++            clicked => $on_reset_brightness_clicked_cb(template);
++          }
++        }
++      }
++
+       Adw.PreferencesGroup {
+         $CcListRow night_light_row {
+           /* Translators: This is the redshift functionality where we suppress blue light when the sun has gone down */
+diff --git a/panels/display/cc-display-panel.c b/panels/display/cc-display-panel.c
+index eb2ddb3..4aca379 100644
+--- a/panels/display/cc-display-panel.c
++++ b/panels/display/cc-display-panel.c
+@@ -29,6 +29,7 @@
+ #include "shell/cc-object-storage.h"
+ #include "shell/cc-window.h"
+ #include <libupower-glib/upower.h>
++#include <gudev/gudev.h>
+ 
+ #include "cc-display-arrangement.h"
+ #include "cc-display-config-manager.h"
+@@ -75,6 +76,23 @@ struct _CcDisplayPanel {
+ 
+     UpClient *up_client;
+     gboolean lid_is_closed;
++    /* built-in panel brightness: read from the kernel (udev), written through mutter like the Shell does */
++    AdwPreferencesGroup *brightness_group;
++    GtkWidget           *brightness_row;
++    GtkScale            *brightness_scale;
++    GDBusProxy          *mutter_display_proxy;
++    GUdevClient         *backlight_udev;
++    GUdevDevice         *backlight_device;
++    guint32              backlight_serial;
++    gchar               *backlight_connector;
++    gboolean             updating_brightness_scale;
++    gint64               brightness_user_time;
++    /* automatic brightness (mac-autobrightness), NULL settings if its schema is not installed */
++    GSettings           *auto_brightness_settings;
++    GtkWidget           *auto_brightness_row;
++    GtkWidget           *learned_brightness_row;
++    GtkWidget           *reset_brightness_button;
++
+ 
+     GDBusProxy *shell_proxy;
+ 
+@@ -398,6 +416,11 @@ cc_display_panel_dispose (GObject *object)
+     g_clear_object (&self->manager);
+     g_clear_object (&self->current_config);
+     g_clear_object (&self->up_client);
++    g_clear_object (&self->auto_brightness_settings);
++    g_clear_object (&self->mutter_display_proxy);
++    g_clear_object (&self->backlight_device);
++    g_clear_object (&self->backlight_udev);
++    g_clear_pointer (&self->backlight_connector, g_free);
+ 
+     g_clear_object (&self->shell_proxy);
+ 
+@@ -517,6 +540,219 @@ cc_display_panel_get_help_uri (CcPanel *panel)
+     return "help:gnome-help/prefs-display";
+ }
+ 
++#define AUTO_BRIGHTNESS_SCHEMA "io.github.byloth.mac-linux.autobrightness"
++/* tells mac-autobrightness that the user changed the brightness, like the Shell's BrightnessChanged for the
++ * keys and the quick settings slider: the change is a correction it learns from */
++#define MAC_BRIGHTNESS_PATH "/io/github/byloth/MacLinux/Brightness"
++#define MAC_BRIGHTNESS_IFACE "io.github.byloth.MacLinux.Brightness"
++/* kernel events for our own writes arrive late: ignore them while the user is dragging */
++#define BRIGHTNESS_USER_HOLD_US (500 * 1000)
++
++static void
++sync_brightness_group (CcDisplayPanel *self)
++{
++  gtk_widget_set_visible (GTK_WIDGET (self->brightness_group),
++                          gtk_widget_get_visible (self->brightness_row) ||
++                          gtk_widget_get_visible (self->auto_brightness_row));
++}
++
++static void
++set_brightness_scale (CcDisplayPanel *self, gdouble value)
++{
++  self->updating_brightness_scale = TRUE;
++  gtk_range_set_value (GTK_RANGE (self->brightness_scale), value);
++  self->updating_brightness_scale = FALSE;
++}
++
++static void
++update_brightness_from_kernel (CcDisplayPanel *self)
++{
++  if (!self->backlight_device ||
++      g_get_monotonic_time () - self->brightness_user_time < BRIGHTNESS_USER_HOLD_US)
++    return;
++
++  set_brightness_scale (self, g_udev_device_get_sysfs_attr_as_int_uncached (self->backlight_device,
++                                                                             "brightness"));
++}
++
++/* the backlight mutter controls: its connector, serial and range, from the Backlight property */
++static void
++update_backlight_from_mutter (CcDisplayPanel *self)
++{
++  g_autoptr(GVariant) backlight = NULL;
++  g_autoptr(GVariantIter) iter = NULL;
++  GVariant *monitor;
++  gboolean found = FALSE;
++
++  if (self->mutter_display_proxy)
++    backlight = g_dbus_proxy_get_cached_property (self->mutter_display_proxy, "Backlight");
++
++  if (backlight && g_variant_is_of_type (backlight, G_VARIANT_TYPE ("(uaa{sv})")))
++    {
++      g_variant_get (backlight, "(uaa{sv})", &self->backlight_serial, &iter);
++      while (!found && (monitor = g_variant_iter_next_value (iter)))
++        {
++          const gchar *connector = NULL;
++          gboolean active = FALSE;
++          gint min = 0, max = 0, value = 0;
++
++          g_variant_lookup (monitor, "connector", "&s", &connector);
++          g_variant_lookup (monitor, "active", "b", &active);
++          g_variant_lookup (monitor, "min", "i", &min);
++          g_variant_lookup (monitor, "max", "i", &max);
++          g_variant_lookup (monitor, "value", "i", &value);
++          if (connector && active && max > min)
++            {
++              GtkAdjustment *adj = gtk_range_get_adjustment (GTK_RANGE (self->brightness_scale));
++
++              g_free (self->backlight_connector);
++              self->backlight_connector = g_strdup (connector);
++              self->updating_brightness_scale = TRUE;
++              gtk_adjustment_set_lower (adj, min);
++              gtk_adjustment_set_upper (adj, max);
++              self->updating_brightness_scale = FALSE;
++              /* the kernel has the real value; mutter's misses the Shell's in-process changes (keys) */
++              if (self->backlight_device)
++                update_brightness_from_kernel (self);
++              else
++                set_brightness_scale (self, value);
++              found = TRUE;
++            }
++          g_variant_unref (monitor);
++        }
++    }
++
++  gtk_widget_set_visible (self->brightness_row, found);
++  sync_brightness_group (self);
++}
++
++static void
++on_backlight_uevent_cb (CcDisplayPanel *self,
++                        const gchar    *action,
++                        GUdevDevice    *device)
++{
++  if (self->backlight_device && g_strcmp0 (action, "change") == 0 &&
++      g_strcmp0 (g_udev_device_get_sysfs_path (device),
++                 g_udev_device_get_sysfs_path (self->backlight_device)) == 0)
++    update_brightness_from_kernel (self);
++}
++
++static void
++on_brightness_scale_changed_cb (CcDisplayPanel *self)
++{
++  if (self->updating_brightness_scale || !self->mutter_display_proxy || !self->backlight_connector)
++    return;
++
++  self->brightness_user_time = g_get_monotonic_time ();
++  g_dbus_proxy_call (self->mutter_display_proxy,
++                     "SetBacklight",
++                     g_variant_new ("(usi)", self->backlight_serial, self->backlight_connector,
++                                    (gint) round (gtk_range_get_value (GTK_RANGE (self->brightness_scale)))),
++                     G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL, NULL);
++  g_dbus_connection_emit_signal (g_dbus_proxy_get_connection (self->mutter_display_proxy),
++                                 NULL, MAC_BRIGHTNESS_PATH, MAC_BRIGHTNESS_IFACE, "UserChanged",
++                                 NULL, NULL);
++}
++
++static void
++mutter_display_proxy_ready_cb (GObject      *source,
++                               GAsyncResult *res,
++                               gpointer      user_data)
++{
++  g_autoptr(GError) error = NULL;
++  GDBusProxy *proxy = g_dbus_proxy_new_for_bus_finish (res, &error);
++  CcDisplayPanel *self;
++
++  if (!proxy)
++    {
++      if (!g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
++        g_warning ("Failed to contact mutter for the backlight: %s", error->message);
++      return;
++    }
++
++  self = CC_DISPLAY_PANEL (user_data);
++  self->mutter_display_proxy = proxy;
++  g_signal_connect_object (proxy, "g-properties-changed",
++                           G_CALLBACK (update_backlight_from_mutter), self, G_CONNECT_SWAPPED);
++  update_backlight_from_mutter (self);
++}
++
++/* the kernel backlight mutter uses: firmware, then platform, then raw interfaces (as gnome-settings-daemon) */
++static void
++setup_backlight (CcDisplayPanel *self)
++{
++  const gchar * const subsystems[] = { "backlight", NULL };
++  const gchar * const types[] = { "firmware", "platform", "raw" };
++  GList *devices, *l;
++  guint i;
++
++  self->backlight_udev = g_udev_client_new (subsystems);
++  devices = g_udev_client_query_by_subsystem (self->backlight_udev, "backlight");
++  for (i = 0; i < G_N_ELEMENTS (types) && !self->backlight_device; i++)
++    for (l = devices; l && !self->backlight_device; l = l->next)
++      if (g_strcmp0 (g_udev_device_get_sysfs_attr (l->data, "type"), types[i]) == 0)
++        self->backlight_device = g_object_ref (l->data);
++  g_list_free_full (devices, g_object_unref);
++
++  g_signal_connect_object (self->backlight_udev, "uevent",
++                           G_CALLBACK (on_backlight_uevent_cb), self, G_CONNECT_SWAPPED);
++
++  g_dbus_proxy_new_for_bus (G_BUS_TYPE_SESSION,
++                            G_DBUS_PROXY_FLAGS_DO_NOT_AUTO_START,
++                            NULL,
++                            "org.gnome.Mutter.DisplayConfig",
++                            "/org/gnome/Mutter/DisplayConfig",
++                            "org.gnome.Mutter.DisplayConfig",
++                            cc_panel_get_cancellable (CC_PANEL (self)),
++                            mutter_display_proxy_ready_cb,
++                            self);
++}
++
++/* the reset button is active only while a learned curve exists (the key has a user value) */
++static void
++update_reset_brightness_button (CcDisplayPanel *self)
++{
++  g_autoptr(GVariant) learned = g_settings_get_user_value (self->auto_brightness_settings, "curve");
++
++  gtk_widget_set_sensitive (self->reset_brightness_button, learned != NULL);
++}
++
++static void
++on_reset_brightness_clicked_cb (CcDisplayPanel *self)
++{
++  g_settings_reset (self->auto_brightness_settings, "curve");
++}
++
++static void
++setup_auto_brightness (CcDisplayPanel *self)
++{
++  GSettingsSchemaSource *source = g_settings_schema_source_get_default ();
++  g_autoptr(GSettingsSchema) schema = NULL;
++
++  setup_backlight (self);
++
++  if (source)
++    schema = g_settings_schema_source_lookup (source, AUTO_BRIGHTNESS_SCHEMA, TRUE);
++  if (!schema)
++    return;
++
++  self->auto_brightness_settings = g_settings_new_full (schema, NULL, NULL);
++  g_settings_bind (self->auto_brightness_settings, "enabled",
++                   self->auto_brightness_row, "active",
++                   G_SETTINGS_BIND_DEFAULT);
++  /* nothing is learned while automatic brightness is off */
++  g_settings_bind (self->auto_brightness_settings, "enabled",
++                   self->learned_brightness_row, "sensitive",
++                   G_SETTINGS_BIND_GET);
++  g_signal_connect_object (self->auto_brightness_settings, "changed::curve",
++                           G_CALLBACK (update_reset_brightness_button), self,
++                           G_CONNECT_SWAPPED);
++  update_reset_brightness_button (self);
++  gtk_widget_set_visible (self->auto_brightness_row, TRUE);
++  gtk_widget_set_visible (self->learned_brightness_row, TRUE);
++  sync_brightness_group (self);
++}
++
+ static void
+ cc_display_panel_class_init (CcDisplayPanelClass *klass)
+ {
+@@ -553,15 +789,24 @@ cc_display_panel_class_init (CcDisplayPanelClass *klass)
+     gtk_widget_class_bind_template_child (widget_class, CcDisplayPanel, escape_shortcut);
+     gtk_widget_class_bind_template_child (widget_class, CcDisplayPanel, night_light_page);
+     gtk_widget_class_bind_template_child (widget_class, CcDisplayPanel, night_light_row);
++    gtk_widget_class_bind_template_child (widget_class, CcDisplayPanel, brightness_group);
++    gtk_widget_class_bind_template_child (widget_class, CcDisplayPanel, brightness_row);
++    gtk_widget_class_bind_template_child (widget_class, CcDisplayPanel, brightness_scale);
++    gtk_widget_class_bind_template_child (widget_class, CcDisplayPanel, auto_brightness_row);
++    gtk_widget_class_bind_template_child (widget_class, CcDisplayPanel, learned_brightness_row);
++    gtk_widget_class_bind_template_child (widget_class, CcDisplayPanel, reset_brightness_button);
+     gtk_widget_class_bind_template_child (widget_class, CcDisplayPanel, primary_display_row);
+     gtk_widget_class_bind_template_child (widget_class, CcDisplayPanel, single_display_settings_group);
+ 
++
+     gtk_widget_class_bind_template_callback (widget_class, apply_current_configuration);
+     gtk_widget_class_bind_template_callback (widget_class, cancel_current_configuration);
+     gtk_widget_class_bind_template_callback (widget_class, on_config_type_toggled_cb);
+     gtk_widget_class_bind_template_callback (widget_class, on_primary_display_selected_item_changed_cb);
+     gtk_widget_class_bind_template_callback (widget_class, on_screen_changed);
+     gtk_widget_class_bind_template_callback (widget_class, on_toplevel_escape_pressed_cb);
++    gtk_widget_class_bind_template_callback (widget_class, on_reset_brightness_clicked_cb);
++    gtk_widget_class_bind_template_callback (widget_class, on_brightness_scale_changed_cb);
+ }
+ 
+ static void
+@@ -998,6 +1243,8 @@ cc_display_panel_init (CcDisplayPanel *self)
+     adw_combo_row_set_expression (self->primary_display_row, expression);
+     adw_combo_row_set_model (self->primary_display_row, G_LIST_MODEL (self->primary_display_list));
+ 
++    setup_auto_brightness (self);
++
+     self->up_client = up_client_new ();
+     if (self->up_client && up_client_get_lid_is_present (self->up_client)) {
+         g_signal_connect_object (self->up_client, "notify::lid-is-closed",
+diff --git a/panels/display/meson.build b/panels/display/meson.build
+index 39d0ee8..d881105 100644
+--- a/panels/display/meson.build
++++ b/panels/display/meson.build
+@@ -47,6 +47,7 @@ sources += gnome.compile_resources(
+ 
+ deps = common_deps + [
+   colord_dep,
++  gudev_dep,
+   m_dep,
+   upower_glib_dep
+ ]
+-- 
+2.56.1
+

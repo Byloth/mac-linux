@@ -1,0 +1,891 @@
+From 8a2c766b3183378b51d46fa123bb4a34b0a67eed Mon Sep 17 00:00:00 2001
+From: Matteo Bilotta <me@byloth.dev>
+Date: Fri, 6 Nov 2026 10:57:01 +0100
+Subject: [PATCH 07/11] power: add a Battery Usage page
+
+macOS and Android show the battery level over the last day and which apps
+used the battery. Add a third page to the Power panel, "Battery Usage",
+with:
+
+- a chart of the battery level over the last 24 hours or the last 10 days
+  (toggle in the group header): on battery in the accent color, on AC in
+  green as the battery icon does, with a break where the computer was
+  suspended or off;
+- the battery use per app in that period, as a share of the energy used
+  on battery, with the display and idle platform, GNOME Shell and the
+  rest of the system as entries of their own.
+
+The data comes from the mac-energy user service over D-Bus
+(io.github.byloth.MacLinux.Energy), which records the level once a
+minute and, on battery, splits the measured discharge power among the
+apps by CPU time. The page is shown only on systems with a battery and
+while that service runs.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ panels/power/cc-battery-usage-page.blp |  64 +++
+ panels/power/cc-battery-usage-page.c   | 613 +++++++++++++++++++++++++
+ panels/power/cc-battery-usage-page.h   |  14 +
+ panels/power/cc-power-panel.blp        |  11 +
+ panels/power/cc-power-panel.c          |  28 ++
+ panels/power/meson.build               |   2 +
+ panels/power/power.gresource.xml       |   1 +
+ 7 files changed, 733 insertions(+)
+ create mode 100644 panels/power/cc-battery-usage-page.blp
+ create mode 100644 panels/power/cc-battery-usage-page.c
+ create mode 100644 panels/power/cc-battery-usage-page.h
+
+diff --git a/panels/power/cc-battery-usage-page.blp b/panels/power/cc-battery-usage-page.blp
+new file mode 100644
+index 0000000..0a8a7c4
+--- /dev/null
++++ b/panels/power/cc-battery-usage-page.blp
+@@ -0,0 +1,64 @@
++/*
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ * MacBookPro11,5: battery history and per-app battery use, from the mac-energy user service.
++ */
++using Gtk 4.0;
++using Adw 1;
++
++template $CcBatteryUsagePage: Adw.PreferencesPage {
++  Adw.PreferencesGroup level_group {
++    title: _("Battery Level");
++
++    [header-suffix]
++    Adw.ToggleGroup range_toggle_group {
++      valign: center;
++      active-name: "day";
++      notify::active-name => $range_changed_cb(template);
++
++      Adw.Toggle {
++        name: "day";
++        label: _("Last 24 Hours");
++      }
++
++      Adw.Toggle {
++        name: "days";
++        label: _("Last 10 Days");
++      }
++    }
++
++    Adw.Bin {
++      styles [
++        "card",
++      ]
++
++      child: $CcBatteryLevelChart level_chart {
++        height-request: 180;
++        margin-top: 12;
++        margin-bottom: 12;
++        margin-start: 12;
++        margin-end: 12;
++      };
++    }
++  }
++
++  /* shown only when there was some use on battery in the period */
++  Adw.PreferencesGroup apps_group {
++    visible: false;
++    title: _("Battery Usage by App");
++    description: _("Estimated from the power measured on battery, shared among the apps by the processor time they used");
++
++    ListBox apps_listbox {
++      selection-mode: none;
++
++      accessibility {
++        labelled-by: [
++          apps_group,
++        ];
++      }
++
++      styles [
++        "boxed-list",
++      ]
++    }
++  }
++}
+diff --git a/panels/power/cc-battery-usage-page.c b/panels/power/cc-battery-usage-page.c
+new file mode 100644
+index 0000000..727fa12
+--- /dev/null
++++ b/panels/power/cc-battery-usage-page.c
+@@ -0,0 +1,613 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Battery Usage page of the Power panel (MacBookPro11,5), like the battery pages of macOS and Android: the battery
++ * level over the last 24 hours or 10 days, and the battery use per app in that period.
++ *
++ * The data comes from the mac-energy user service over D-Bus (CC_BATTERY_USAGE_BUS_NAME):
++ *   GetLevels(t since) -> a(tdb)  battery percentage once a minute while the session runs, and whether on AC
++ *   GetUsage(t since) -> a(sdd)   per app: energy (Wh) and CPU time (s) used on battery; the measured discharge
++ *                                 power is split into a "base" part (display, idle platform) and the rest by CPU
++ *                                 time; "org.gnome.Shell" and "system" are the Shell and everything else
++ * The panel shows this page only when that service is running.
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++
++#include <config.h>
++
++#include <gio/gdesktopappinfo.h>
++#include <glib/gi18n.h>
++#include <math.h>
++
++#include "cc-battery-usage-page.h"
++
++#define OBJECT_PATH "/io/github/byloth/MacLinux/Energy"
++#define REFRESH_INTERVAL_S 60
++#define GAP_S (5 * 60)   /* no level for longer than this: suspended or switched off, the line breaks */
++#define DAY_S (24 * 60 * 60)
++#define RANGE_DAYS 10
++
++#define BASE_ID "base"
++#define SHELL_ID "org.gnome.Shell"
++#define SYSTEM_ID "system"
++
++typedef struct {
++    gint64 time;
++    double percentage;
++    gboolean on_ac;
++} LevelPoint;
++
++/* ---- level chart ---- */
++
++#define CC_TYPE_BATTERY_LEVEL_CHART (cc_battery_level_chart_get_type ())
++G_DECLARE_FINAL_TYPE (CcBatteryLevelChart, cc_battery_level_chart, CC, BATTERY_LEVEL_CHART, GtkWidget)
++
++struct _CcBatteryLevelChart {
++    GtkWidget parent_instance;
++
++    GArray *points; /* LevelPoint, by time */
++    gint64 start;   /* shown range, unix time */
++    gint64 end;
++    gboolean days;  /* one tick per day (10 days) instead of every 3 hours (24 hours) */
++};
++
++G_DEFINE_FINAL_TYPE (CcBatteryLevelChart, cc_battery_level_chart, GTK_TYPE_WIDGET)
++
++static PangoLayout *
++chart_label_new (GtkWidget *widget, const char *text)
++{
++    PangoLayout *layout = gtk_widget_create_pango_layout (widget, text);
++    PangoAttrList *attrs = pango_attr_list_new ();
++
++    pango_attr_list_insert (attrs, pango_attr_scale_new (PANGO_SCALE_SMALL));
++    pango_attr_list_insert (attrs, pango_attr_font_features_new ("tnum"));
++    pango_layout_set_attributes (layout, attrs);
++    pango_attr_list_unref (attrs);
++
++    return layout;
++}
++
++static void
++set_source (cairo_t *cr, const GdkRGBA *color, double alpha)
++{
++    cairo_set_source_rgba (cr, color->red, color->green, color->blue, color->alpha * alpha);
++}
++
++static double
++chart_x (CcBatteryLevelChart *self, gint64 t, double left, double right)
++{
++    return left + (right - left) * (double) (t - self->start) / (double) (self->end - self->start);
++}
++
++static void
++draw_time_axis (CcBatteryLevelChart *self, cairo_t *cr, const GdkRGBA *fg, double left, double right, double top,
++                double bottom, int label_h)
++{
++    g_autoptr(GDateTime) start = g_date_time_new_from_unix_local (self->start);
++    g_autoptr(GDateTime) tick = NULL;
++    int step_h = self->days ? 24 : 3;
++
++    /* first tick: the start's midnight (days), or the start's hour rounded down to a multiple of 3 */
++    tick = g_date_time_new_local (g_date_time_get_year (start), g_date_time_get_month (start),
++                                  g_date_time_get_day_of_month (start),
++                                  self->days ? 0 : g_date_time_get_hour (start) / step_h * step_h, 0, 0);
++
++    while (g_date_time_to_unix (tick) < self->end) {
++        gint64 t = g_date_time_to_unix (tick);
++        g_autoptr(GDateTime) next = self->days ? g_date_time_add_days (tick, 1) : g_date_time_add_hours (tick, step_h);
++
++        if (t >= self->start) {
++            double x = round (chart_x (self, t, left, right)) + 0.5;
++
++            set_source (cr, fg, 0.12);
++            cairo_move_to (cr, x, top);
++            cairo_line_to (cr, x, bottom);
++            cairo_stroke (cr);
++        }
++
++        /* labels: the weekday in the middle of its day; the time under every other tick */
++        if (self->days || (t >= self->start && g_date_time_get_hour (tick) % 6 == 0)) {
++            g_autofree char *text = g_date_time_format (tick, self->days ? "%a" : "%H:%M");
++            g_autoptr(PangoLayout) layout = chart_label_new (GTK_WIDGET (self), text);
++            int w, h;
++            double x;
++
++            pango_layout_get_pixel_size (layout, &w, &h);
++            if (self->days)
++                x = (chart_x (self, MAX (t, self->start), left, right) +
++                     chart_x (self, MIN (g_date_time_to_unix (next), self->end), left, right)) / 2 - w / 2.0;
++            else
++                x = chart_x (self, t, left, right) - w / 2.0;
++            x = CLAMP (x, left, right - w);
++
++            set_source (cr, fg, 0.55);
++            cairo_move_to (cr, x, bottom + (label_h - h) / 2.0 + 6);
++            pango_cairo_show_layout (cr, layout);
++        }
++
++        g_date_time_unref (tick);
++        tick = g_steal_pointer (&next);
++    }
++}
++
++static void
++draw_levels (CcBatteryLevelChart *self, cairo_t *cr, double left, double right, double top, double bottom)
++{
++    const LevelPoint *p = (const LevelPoint *) self->points->data;
++    guint n = self->points->len;
++    g_autoptr(GdkRGBA) accent = adw_style_manager_get_accent_color_rgba (adw_style_manager_get_default ());
++    GdkRGBA green;
++    double min_w = MAX (2.0, (right - left) * 60.0 / (double) (self->end - self->start));
++
++    adw_accent_color_to_rgba (ADW_ACCENT_COLOR_GREEN, &green);
++
++    cairo_save (cr);
++    cairo_rectangle (cr, left, top - 1, right - left, bottom - top + 2);
++    cairo_clip (cr);
++    cairo_set_line_join (cr, CAIRO_LINE_JOIN_ROUND);
++
++    /* runs of points with no gap and the same power source: on battery in the accent color, on AC in green, as
++       the battery icon does; a run joins the next one when there is no gap between them */
++    for (guint i = 0; i < n;) {
++        guint j = i + 1;
++        guint last;
++        const GdkRGBA *color = p[i].on_ac ? &green : accent;
++        double x_first, x_last;
++
++        while (j < n && p[j].time - p[j - 1].time <= GAP_S && p[j].on_ac == p[i].on_ac)
++            j++;
++        last = (j < n && p[j].time - p[j - 1].time <= GAP_S) ? j : j - 1;
++
++        x_first = chart_x (self, p[i].time, left, right);
++        x_last = MAX (chart_x (self, p[last].time, left, right), x_first + (last == i ? min_w : 0));
++
++        for (int pass = 0; pass < 2; pass++) {
++            cairo_new_path (cr);
++            for (guint k = i; k <= last; k++) {
++                double y = bottom - (bottom - top) * CLAMP (p[k].percentage, 0, 100) / 100;
++                double x = k == last ? x_last : chart_x (self, p[k].time, left, right);
++
++                if (k == i) {
++                    cairo_move_to (cr, x_first, y);
++                    if (last == i)
++                        cairo_line_to (cr, x_last, y);
++                } else {
++                    cairo_line_to (cr, x, y);
++                }
++            }
++
++            if (pass == 0) {
++                cairo_line_to (cr, x_last, bottom);
++                cairo_line_to (cr, x_first, bottom);
++                cairo_close_path (cr);
++                set_source (cr, color, 0.25);
++                cairo_fill (cr);
++            } else {
++                cairo_set_line_width (cr, 2);
++                set_source (cr, color, 1);
++                cairo_stroke (cr);
++            }
++        }
++
++        i = j;
++    }
++
++    cairo_restore (cr);
++}
++
++static void
++cc_battery_level_chart_snapshot (GtkWidget *widget, GtkSnapshot *snapshot)
++{
++    CcBatteryLevelChart *self = CC_BATTERY_LEVEL_CHART (widget);
++    int width = gtk_widget_get_width (widget);
++    int height = gtk_widget_get_height (widget);
++    g_autofree char *widest = g_strdup_printf (_("%d %%"), 100);
++    g_autoptr(PangoLayout) probe = chart_label_new (widget, widest);
++    int label_w, label_h;
++    double left, right, top, bottom;
++    GdkRGBA fg;
++    cairo_t *cr;
++
++    if (width <= 0 || height <= 0 || self->end <= self->start)
++        return;
++
++    gtk_widget_get_color (widget, &fg);
++    pango_layout_get_pixel_size (probe, &label_w, &label_h);
++    left = 0;
++    right = width - label_w - 8;
++    top = ceil (label_h / 2.0);
++    bottom = height - label_h - 6;
++    if (right <= left + 10 || bottom <= top + 10)
++        return;
++
++    cr = gtk_snapshot_append_cairo (snapshot, &GRAPHENE_RECT_INIT (0, 0, width, height));
++    cairo_set_line_width (cr, 1);
++
++    /* level grid every 25 %, labelled at 0, 50 and 100 % on the right */
++    for (int i = 0; i <= 4; i++) {
++        double y = round (bottom - (bottom - top) * i / 4) + 0.5;
++
++        set_source (cr, &fg, i == 0 ? 0.3 : 0.12);
++        cairo_move_to (cr, left, y);
++        cairo_line_to (cr, right, y);
++        cairo_stroke (cr);
++
++        if (i % 2 == 0) {
++            g_autofree char *text = g_strdup_printf (_("%d %%"), i * 25);
++            g_autoptr(PangoLayout) layout = chart_label_new (widget, text);
++
++            set_source (cr, &fg, 0.55);
++            cairo_move_to (cr, right + 8, y - label_h / 2.0);
++            pango_cairo_show_layout (cr, layout);
++        }
++    }
++
++    draw_time_axis (self, cr, &fg, left, right, top, bottom, label_h);
++
++    if (self->points->len > 0) {
++        draw_levels (self, cr, left, right, top, bottom);
++    } else {
++        g_autoptr(PangoLayout) layout = gtk_widget_create_pango_layout (widget, _("No battery history yet"));
++        int w, h;
++
++        pango_layout_get_pixel_size (layout, &w, &h);
++        set_source (cr, &fg, 0.55);
++        cairo_move_to (cr, (left + right - w) / 2, (top + bottom - h) / 2);
++        pango_cairo_show_layout (cr, layout);
++    }
++
++    cairo_destroy (cr);
++}
++
++static void
++cc_battery_level_chart_finalize (GObject *object)
++{
++    CcBatteryLevelChart *self = CC_BATTERY_LEVEL_CHART (object);
++
++    g_clear_pointer (&self->points, g_array_unref);
++
++    G_OBJECT_CLASS (cc_battery_level_chart_parent_class)->finalize (object);
++}
++
++static void
++cc_battery_level_chart_class_init (CcBatteryLevelChartClass *klass)
++{
++    GObjectClass *object_class = G_OBJECT_CLASS (klass);
++    GtkWidgetClass *widget_class = GTK_WIDGET_CLASS (klass);
++
++    object_class->finalize = cc_battery_level_chart_finalize;
++    widget_class->snapshot = cc_battery_level_chart_snapshot;
++
++    gtk_widget_class_set_accessible_role (widget_class, GTK_ACCESSIBLE_ROLE_IMG);
++}
++
++static void
++cc_battery_level_chart_init (CcBatteryLevelChart *self)
++{
++    self->points = g_array_new (FALSE, FALSE, sizeof (LevelPoint));
++    gtk_accessible_update_property (GTK_ACCESSIBLE (self), GTK_ACCESSIBLE_PROPERTY_LABEL,
++                                    _("Battery level chart"), -1);
++}
++
++static void
++cc_battery_level_chart_set_data (CcBatteryLevelChart *self, GArray *points, gint64 start, gint64 end,
++                                 gboolean days)
++{
++    g_clear_pointer (&self->points, g_array_unref);
++    self->points = g_array_ref (points);
++    self->start = start;
++    self->end = end;
++    self->days = days;
++    gtk_widget_queue_draw (GTK_WIDGET (self));
++}
++
++/* ---- page ---- */
++
++struct _CcBatteryUsagePage {
++    AdwPreferencesPage parent_instance;
++
++    AdwToggleGroup *range_toggle_group;
++    CcBatteryLevelChart *level_chart;
++    AdwPreferencesGroup *apps_group;
++    GtkListBox *apps_listbox;
++
++    GDBusConnection *bus;
++    GCancellable *cancellable;
++    guint refresh_id;
++    gint64 range_start;
++    gint64 range_end;
++    gboolean range_days;
++};
++
++G_DEFINE_FINAL_TYPE (CcBatteryUsagePage, cc_battery_usage_page, ADW_TYPE_PREFERENCES_PAGE)
++
++typedef struct {
++    char *title;
++    GIcon *icon;       /* the app's icon, or NULL for the entries that are not apps */
++    char *icon_name;   /* their symbolic icon */
++    double wh;
++} UsageEntry;
++
++static void
++usage_entry_free (UsageEntry *entry)
++{
++    g_free (entry->title);
++    g_clear_object (&entry->icon);
++    g_free (entry->icon_name);
++    g_free (entry);
++}
++
++static UsageEntry *
++usage_entry_new (const char *title, GIcon *icon, double wh)
++{
++    UsageEntry *entry = g_new0 (UsageEntry, 1);
++
++    entry->title = g_strdup (title);
++    entry->icon = icon != NULL ? g_object_ref (icon) : g_themed_icon_new ("application-x-executable");
++    entry->wh = wh;
++
++    return entry;
++}
++
++static UsageEntry *
++usage_entry_new_symbolic (const char *title, const char *icon_name, double wh)
++{
++    UsageEntry *entry = g_new0 (UsageEntry, 1);
++
++    entry->title = g_strdup (title);
++    entry->icon_name = g_strdup (icon_name);
++    entry->wh = wh;
++
++    return entry;
++}
++
++static int
++usage_entry_compare (gconstpointer a, gconstpointer b)
++{
++    const UsageEntry *ea = *(const UsageEntry * const *) a;
++    const UsageEntry *eb = *(const UsageEntry * const *) b;
++
++    return (ea->wh < eb->wh) - (ea->wh > eb->wh);
++}
++
++static GtkWidget *
++usage_row_new (const UsageEntry *entry, double total_wh)
++{
++    GtkWidget *row = adw_action_row_new ();
++    GtkWidget *image;
++    double percentage = 100 * entry->wh / total_wh;
++    g_autofree char *text = percentage < 1 ? g_strdup (_("< 1 %")) : g_strdup_printf (_("%d %%"), (int) round (percentage));
++    g_autofree char *tooltip = g_strdup_printf (_("%.2f Wh"), entry->wh);
++    GtkWidget *label = gtk_label_new (text);
++
++    if (entry->icon != NULL) {
++        image = gtk_image_new_from_gicon (entry->icon);
++        gtk_image_set_icon_size (GTK_IMAGE (image), GTK_ICON_SIZE_LARGE);
++        gtk_widget_add_css_class (image, "lowres-icon");
++    } else {
++        /* a symbolic icon, in the space of an app icon */
++        image = gtk_image_new_from_icon_name (entry->icon_name);
++        gtk_image_set_pixel_size (GTK_IMAGE (image), 20);
++        gtk_widget_set_size_request (image, 32, 32);
++    }
++    adw_action_row_add_prefix (ADW_ACTION_ROW (row), image);
++
++    adw_preferences_row_set_use_markup (ADW_PREFERENCES_ROW (row), FALSE);
++    adw_preferences_row_set_title (ADW_PREFERENCES_ROW (row), entry->title);
++
++    gtk_widget_add_css_class (label, "numeric");
++    adw_action_row_add_suffix (ADW_ACTION_ROW (row), label);
++    gtk_widget_set_tooltip_text (row, tooltip);
++
++    return row;
++}
++
++static void
++usage_cb (GObject *source, GAsyncResult *res, gpointer user_data)
++{
++    g_autoptr(GError) error = NULL;
++    g_autoptr(GVariant) reply = g_dbus_connection_call_finish (G_DBUS_CONNECTION (source), res, &error);
++    g_autoptr(GPtrArray) entries = NULL;
++    g_autoptr(GVariantIter) iter = NULL;
++    CcBatteryUsagePage *self;
++    const char *app;
++    double wh, cpu_s, total_wh = 0, system_wh = 0;
++
++    if (reply == NULL) {
++        if (!g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
++            g_warning ("Failed to read the battery use per app: %s", error->message);
++        return;
++    }
++    self = CC_BATTERY_USAGE_PAGE (user_data);
++
++    entries = g_ptr_array_new_with_free_func ((GDestroyNotify) usage_entry_free);
++    g_variant_get (reply, "(a(sdd))", &iter);
++    while (g_variant_iter_loop (iter, "(&sdd)", &app, &wh, &cpu_s)) {
++        g_autofree char *desktop_id = NULL;
++        g_autoptr(GDesktopAppInfo) info = NULL;
++
++        if (wh <= 0)
++            continue;
++        total_wh += wh;
++
++        if (g_str_equal (app, BASE_ID)) {
++            g_ptr_array_add (entries, usage_entry_new_symbolic (_("Display and Idle"), "video-display-symbolic", wh));
++            continue;
++        }
++        if (g_str_equal (app, SHELL_ID)) {
++            g_ptr_array_add (entries, usage_entry_new_symbolic ("GNOME Shell", "preferences-desktop-appearance-symbolic", wh));
++            continue;
++        }
++
++        /* services without an app of their own (portals, D-Bus helpers) count as system */
++        desktop_id = g_strconcat (app, ".desktop", NULL);
++        info = g_str_equal (app, SYSTEM_ID) ? NULL : g_desktop_app_info_new (desktop_id);
++        if (info == NULL) {
++            system_wh += wh;
++            continue;
++        }
++        g_ptr_array_add (entries, usage_entry_new (g_app_info_get_display_name (G_APP_INFO (info)),
++                                                   g_app_info_get_icon (G_APP_INFO (info)), wh));
++    }
++    if (system_wh > 0)
++        g_ptr_array_add (entries, usage_entry_new_symbolic (_("System"), "emblem-system-symbolic", system_wh));
++
++    g_ptr_array_sort (entries, usage_entry_compare);
++
++    gtk_list_box_remove_all (self->apps_listbox);
++    for (guint i = 0; i < entries->len; i++)
++        gtk_list_box_append (self->apps_listbox, usage_row_new (g_ptr_array_index (entries, i), total_wh));
++
++    /* no use on battery in the period: no empty box */
++    gtk_widget_set_visible (GTK_WIDGET (self->apps_group), entries->len > 0);
++}
++
++static void
++levels_cb (GObject *source, GAsyncResult *res, gpointer user_data)
++{
++    g_autoptr(GError) error = NULL;
++    g_autoptr(GVariant) reply = g_dbus_connection_call_finish (G_DBUS_CONNECTION (source), res, &error);
++    g_autoptr(GArray) points = NULL;
++    g_autoptr(GVariantIter) iter = NULL;
++    CcBatteryUsagePage *self;
++    LevelPoint point;
++    guint64 t;
++
++    if (reply == NULL) {
++        if (!g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
++            g_warning ("Failed to read the battery history: %s", error->message);
++        return;
++    }
++    self = CC_BATTERY_USAGE_PAGE (user_data);
++
++    points = g_array_new (FALSE, FALSE, sizeof (LevelPoint));
++    g_variant_get (reply, "(a(tdb))", &iter);
++    while (g_variant_iter_next (iter, "(tdb)", &t, &point.percentage, &point.on_ac)) {
++        point.time = (gint64) t;
++        g_array_append_val (points, point);
++    }
++
++    cc_battery_level_chart_set_data (self->level_chart, points, self->range_start, self->range_end,
++                                     self->range_days);
++}
++
++static void
++refresh (CcBatteryUsagePage *self)
++{
++    g_autoptr(GDateTime) now = g_date_time_new_now_local ();
++
++    if (self->bus == NULL)
++        return;
++
++    self->range_days = g_strcmp0 (adw_toggle_group_get_active_name (self->range_toggle_group), "days") == 0;
++    if (self->range_days) {
++        /* whole days, today included */
++        g_autoptr(GDateTime) midnight = g_date_time_new_local (g_date_time_get_year (now), g_date_time_get_month (now),
++                                                                g_date_time_get_day_of_month (now), 0, 0, 0);
++        g_autoptr(GDateTime) first = g_date_time_add_days (midnight, -(RANGE_DAYS - 1));
++        g_autoptr(GDateTime) next = g_date_time_add_days (midnight, 1);
++
++        self->range_start = g_date_time_to_unix (first);
++        self->range_end = g_date_time_to_unix (next);
++    } else {
++        self->range_end = g_date_time_to_unix (now);
++        self->range_start = self->range_end - DAY_S;
++    }
++
++    g_cancellable_cancel (self->cancellable);
++    g_clear_object (&self->cancellable);
++    self->cancellable = g_cancellable_new ();
++
++    g_dbus_connection_call (self->bus, CC_BATTERY_USAGE_BUS_NAME, OBJECT_PATH, CC_BATTERY_USAGE_BUS_NAME,
++                            "GetLevels", g_variant_new ("(t)", (guint64) self->range_start),
++                            G_VARIANT_TYPE ("(a(tdb))"), G_DBUS_CALL_FLAGS_NO_AUTO_START, -1, self->cancellable,
++                            levels_cb, self);
++    g_dbus_connection_call (self->bus, CC_BATTERY_USAGE_BUS_NAME, OBJECT_PATH, CC_BATTERY_USAGE_BUS_NAME,
++                            "GetUsage", g_variant_new ("(t)", (guint64) self->range_start),
++                            G_VARIANT_TYPE ("(a(sdd))"), G_DBUS_CALL_FLAGS_NO_AUTO_START, -1, self->cancellable,
++                            usage_cb, self);
++}
++
++static gboolean
++refresh_timeout_cb (gpointer user_data)
++{
++    refresh (CC_BATTERY_USAGE_PAGE (user_data));
++    return G_SOURCE_CONTINUE;
++}
++
++static void
++range_changed_cb (CcBatteryUsagePage *self)
++{
++    if (gtk_widget_get_mapped (GTK_WIDGET (self)))
++        refresh (self);
++}
++
++static void
++cc_battery_usage_page_map (GtkWidget *widget)
++{
++    CcBatteryUsagePage *self = CC_BATTERY_USAGE_PAGE (widget);
++
++    GTK_WIDGET_CLASS (cc_battery_usage_page_parent_class)->map (widget);
++
++    refresh (self);
++    if (self->refresh_id == 0)
++        self->refresh_id = g_timeout_add_seconds (REFRESH_INTERVAL_S, refresh_timeout_cb, self);
++}
++
++static void
++cc_battery_usage_page_unmap (GtkWidget *widget)
++{
++    CcBatteryUsagePage *self = CC_BATTERY_USAGE_PAGE (widget);
++
++    g_clear_handle_id (&self->refresh_id, g_source_remove);
++
++    GTK_WIDGET_CLASS (cc_battery_usage_page_parent_class)->unmap (widget);
++}
++
++static void
++cc_battery_usage_page_dispose (GObject *object)
++{
++    CcBatteryUsagePage *self = CC_BATTERY_USAGE_PAGE (object);
++
++    g_clear_handle_id (&self->refresh_id, g_source_remove);
++    g_cancellable_cancel (self->cancellable);
++    g_clear_object (&self->cancellable);
++    g_clear_object (&self->bus);
++
++    G_OBJECT_CLASS (cc_battery_usage_page_parent_class)->dispose (object);
++}
++
++static void
++cc_battery_usage_page_class_init (CcBatteryUsagePageClass *klass)
++{
++    GObjectClass *object_class = G_OBJECT_CLASS (klass);
++    GtkWidgetClass *widget_class = GTK_WIDGET_CLASS (klass);
++
++    object_class->dispose = cc_battery_usage_page_dispose;
++    widget_class->map = cc_battery_usage_page_map;
++    widget_class->unmap = cc_battery_usage_page_unmap;
++
++    g_type_ensure (CC_TYPE_BATTERY_LEVEL_CHART);
++
++    gtk_widget_class_set_template_from_resource (widget_class,
++                                                 "/org/gnome/control-center/power/cc-battery-usage-page.ui");
++
++    gtk_widget_class_bind_template_child (widget_class, CcBatteryUsagePage, range_toggle_group);
++    gtk_widget_class_bind_template_child (widget_class, CcBatteryUsagePage, level_chart);
++    gtk_widget_class_bind_template_child (widget_class, CcBatteryUsagePage, apps_group);
++    gtk_widget_class_bind_template_child (widget_class, CcBatteryUsagePage, apps_listbox);
++
++    gtk_widget_class_bind_template_callback (widget_class, range_changed_cb);
++}
++
++static void
++cc_battery_usage_page_init (CcBatteryUsagePage *self)
++{
++    g_autoptr(GError) error = NULL;
++
++    gtk_widget_init_template (GTK_WIDGET (self));
++
++    self->bus = g_bus_get_sync (G_BUS_TYPE_SESSION, NULL, &error);
++    if (self->bus == NULL)
++        g_warning ("Failed to connect to the session bus: %s", error->message);
++}
+diff --git a/panels/power/cc-battery-usage-page.h b/panels/power/cc-battery-usage-page.h
+new file mode 100644
+index 0000000..5bf2d99
+--- /dev/null
++++ b/panels/power/cc-battery-usage-page.h
+@@ -0,0 +1,14 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++#pragma once
++
++#include <adwaita.h>
++
++G_BEGIN_DECLS
++
++/* the mac-energy user service (MacBookPro11,5) that records the battery history and per-app use */
++#define CC_BATTERY_USAGE_BUS_NAME "io.github.byloth.MacLinux.Energy"
++
++#define CC_TYPE_BATTERY_USAGE_PAGE (cc_battery_usage_page_get_type ())
++G_DECLARE_FINAL_TYPE (CcBatteryUsagePage, cc_battery_usage_page, CC, BATTERY_USAGE_PAGE, AdwPreferencesPage)
++
++G_END_DECLS
+diff --git a/panels/power/cc-power-panel.blp b/panels/power/cc-power-panel.blp
+index 63f2b73..1560e3d 100644
+--- a/panels/power/cc-power-panel.blp
++++ b/panels/power/cc-power-panel.blp
+@@ -261,6 +261,17 @@ template $CcPowerPanel: $CcPanel {
+             }
+           };
+         }
++
++        /* MacBookPro11,5: battery history and use per app, from the mac-energy user service (shown when it runs) */
++        Adw.ViewStackPage battery_usage_stack_page {
++          name: "battery-usage";
++          title: _("Battery _Usage");
++          use-underline: true;
++          icon-name: "battery-level-70-symbolic";
++          visible: false;
++
++          child: $CcBatteryUsagePage {};
++        }
+       };
+     };
+   };
+diff --git a/panels/power/cc-power-panel.c b/panels/power/cc-power-panel.c
+index dad7543..882faa2 100644
+--- a/panels/power/cc-power-panel.c
++++ b/panels/power/cc-power-panel.c
+@@ -27,6 +27,7 @@
+ #include <libupower-glib/upower.h>
+ 
+ #include "cc-battery-row.h"
++#include "cc-battery-usage-page.h"
+ #include "cc-hostname.h"
+ #include "cc-number-row.h"
+ #include "cc-power-panel.h"
+@@ -55,6 +56,7 @@ struct _CcPowerPanel {
+     AdwPreferencesPage *general_page;
+     AdwPreferencesPage *power_saving_page;
+     AdwViewStackPage *power_saving_stack_page;
++    AdwViewStackPage *battery_usage_stack_page;
+ 
+     AdwSwitchRow *als_row;
+     AdwPreferencesGroup *battery_charging_section;
+@@ -90,6 +92,7 @@ struct _CcPowerPanel {
+     UpClient *up_client;
+     GPtrArray *devices;
+     gboolean has_batteries;
++    guint energy_watch_id;
+     char *chassis_type;
+ 
+     ActionAvailability can_shutdown;
+@@ -1085,6 +1088,22 @@ setup_power_profiles (CcPowerPanel *self)
+     update_power_saver_low_battery_row_visibility (self);
+ }
+ 
++static void
++energy_appeared_cb (GDBusConnection *connection, const gchar *name, const gchar *name_owner, gpointer user_data)
++{
++    CcPowerPanel *self = CC_POWER_PANEL (user_data);
++
++    adw_view_stack_page_set_visible (self->battery_usage_stack_page, TRUE);
++}
++
++static void
++energy_vanished_cb (GDBusConnection *connection, const gchar *name, gpointer user_data)
++{
++    CcPowerPanel *self = CC_POWER_PANEL (user_data);
++
++    adw_view_stack_page_set_visible (self->battery_usage_stack_page, FALSE);
++}
++
+ static void
+ switch_to_single_page_layout (CcPowerPanel *self)
+ {
+@@ -1180,6 +1199,7 @@ cc_power_panel_dispose (GObject *object)
+     if (self->iio_proxy_watch_id != 0)
+         g_bus_unwatch_name (self->iio_proxy_watch_id);
+     self->iio_proxy_watch_id = 0;
++    g_clear_handle_id (&self->energy_watch_id, g_bus_unwatch_name);
+     g_clear_object (&self->shell_brightness_proxy);
+ 
+     G_OBJECT_CLASS (cc_power_panel_parent_class)->dispose (object);
+@@ -1198,6 +1218,7 @@ cc_power_panel_class_init (CcPowerPanelClass *klass)
+ 
+     gtk_widget_class_set_template_from_resource (widget_class, "/org/gnome/control-center/power/cc-power-panel.ui");
+ 
++    g_type_ensure (CC_TYPE_BATTERY_USAGE_PAGE);
+     g_type_ensure (CC_TYPE_NUMBER_ROW);
+     g_type_ensure (CC_TYPE_POWER_PROFILE_INFO_ROW);
+ 
+@@ -1206,6 +1227,7 @@ cc_power_panel_class_init (CcPowerPanelClass *klass)
+     gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, battery_listbox);
+     gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, battery_percentage_row);
+     gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, battery_section);
++    gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, battery_usage_stack_page);
+     gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, blank_screen_delay_row);
+     gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, blank_screen_group);
+     gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, blank_screen_switch_row);
+@@ -1256,6 +1278,12 @@ cc_power_panel_init (CcPowerPanel *self)
+     self->devices = self->up_client ? up_client_get_devices2 (self->up_client) : g_ptr_array_new ();
+     self->has_batteries = devices_have_batteries (self->devices);
+ 
++    /* Battery Usage: only with a battery and while mac-energy (which records the data) runs */
++    if (self->has_batteries)
++        self->energy_watch_id = g_bus_watch_name (G_BUS_TYPE_SESSION, CC_BATTERY_USAGE_BUS_NAME,
++                                                  G_BUS_NAME_WATCHER_FLAGS_NONE, energy_appeared_cb,
++                                                  energy_vanished_cb, self, NULL);
++
+     setup_can_power_actions (self);
+ 
+     self->gsd_settings = g_settings_new ("org.gnome.settings-daemon.plugins.power");
+diff --git a/panels/power/meson.build b/panels/power/meson.build
+index 646111b..d582a52 100644
+--- a/panels/power/meson.build
++++ b/panels/power/meson.build
+@@ -12,6 +12,7 @@ i18n.merge_file(
+ 
+ ui_sources = files(
+   'cc-battery-row.blp',
++  'cc-battery-usage-page.blp',
+   'cc-power-panel.blp',
+   'cc-power-profile-info-row.blp',
+   'cc-power-profile-row.blp',
+@@ -30,6 +31,7 @@ blueprints = custom_target(
+ 
+ sources = files(
+   'cc-battery-row.c',
++  'cc-battery-usage-page.c',
+   'cc-power-panel.c',
+   'cc-power-profile-row.c',
+   'cc-power-profile-info-row.c'
+diff --git a/panels/power/power.gresource.xml b/panels/power/power.gresource.xml
+index 2a06eb9..e2b692d 100644
+--- a/panels/power/power.gresource.xml
++++ b/panels/power/power.gresource.xml
+@@ -2,6 +2,7 @@
+ <gresources>
+   <gresource prefix="/org/gnome/control-center/power">
+     <file preprocess="xml-stripblanks">cc-battery-row.ui</file>
++    <file preprocess="xml-stripblanks">cc-battery-usage-page.ui</file>
+     <file preprocess="xml-stripblanks">cc-power-panel.ui</file>
+     <file preprocess="xml-stripblanks">cc-power-profile-row.ui</file>
+     <file preprocess="xml-stripblanks">cc-power-profile-info-row.ui</file>
+-- 
+2.56.1
+

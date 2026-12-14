@@ -1,0 +1,235 @@
+From 7171897f7ce378a014cc6efb94fd4aadfd4ef5b0 Mon Sep 17 00:00:00 2001
+From: Matteo Bilotta <me@byloth.dev>
+Date: Wed, 4 Nov 2026 11:52:31 +0100
+Subject: [PATCH 06/11] sound: add the MacBook speakers' equalizer
+
+Add an "Equalizer" expander row to the Output group, with a switch that
+turns the equalizer on and off and, inside it, the macOS Music equalizer
+presets (Acoustic, Small Speakers, Bass Booster, ...), listed in the
+alphabetical order of their translated names as macOS does. Turning the
+switch on expands the row, turning it off collapses it.
+
+Both are stored in the io.github.byloth.mac-linux.speakers schema
+("enabled", "preset"), which mac-speakers applies live to its filter chain
+(built-in speakers, or the headphone jack). The row is shown only when the
+schema is installed and the selected output is mac-speakers' sink.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ panels/sound/cc-sound-panel.blp |  14 ++++
+ panels/sound/cc-sound-panel.c   | 118 ++++++++++++++++++++++++++++++++
+ 2 files changed, 132 insertions(+)
+
+diff --git a/panels/sound/cc-sound-panel.blp b/panels/sound/cc-sound-panel.blp
+index 7c894f9..13d8cc4 100644
+--- a/panels/sound/cc-sound-panel.blp
++++ b/panels/sound/cc-sound-panel.blp
+@@ -38,6 +38,20 @@ template $CcSoundPanel: $CcPanel {
+           use-underline: true;
+         }
+ 
++        /* MacBookPro11,5: mac-speakers' equalizer (shown for its output only): the switch turns it on and off,
++           the macOS Music presets open below it when it is on */
++        Adw.ExpanderRow equalizer_row {
++          title: _("_Equalizer");
++          use-underline: true;
++          show-enable-switch: true;
++          visible: false;
++
++          Adw.ComboRow equalizer_preset_row {
++            title: _("_Preset");
++            use-underline: true;
++          }
++        }
++
+         Adw.PreferencesRow {
+           activatable: false;
+ 
+diff --git a/panels/sound/cc-sound-panel.c b/panels/sound/cc-sound-panel.c
+index 9968793..2d2cb04 100644
+--- a/panels/sound/cc-sound-panel.c
++++ b/panels/sound/cc-sound-panel.c
+@@ -18,6 +18,7 @@
+ #include "config.h"
+ 
+ #include <libintl.h>
++#include <stdlib.h>
+ #include <pulse/pulseaudio.h>
+ #include <unistd.h>
+ 
+@@ -39,6 +40,8 @@
+ #include "cc-volume-levels-page.h"
+ #include "cc-volume-slider.h"
+ 
++#define N_EQUALIZER_PRESETS 22
++
+ struct _CcSoundPanel {
+     CcPanel parent_instance;
+ 
+@@ -46,6 +49,8 @@ struct _CcSoundPanel {
+     CcLevelBar *output_level_bar;
+     CcDeviceComboRow *output_device_combo_row;
+     CcProfileComboRow *output_profile_combo_row;
++    AdwExpanderRow *equalizer_row;
++    AdwComboRow *equalizer_preset_row;
+     CcVolumeSlider *output_volume_slider;
+     CcBalanceSlider *balance_slider;
+     AdwPreferencesRow *fade_row;
+@@ -63,6 +68,11 @@ struct _CcSoundPanel {
+ 
+     GvcMixerControl *mixer_control;
+     GSettings *sound_settings;
++
++    /* mac-speakers equalizer preset, NULL if its schema is not installed */
++    GSettings *speakers_settings;
++    const char *equalizer_ids[N_EQUALIZER_PRESETS]; /* sorted for the combo row */
++    gboolean equalizer_updating;
+ };
+ 
+ CC_PANEL_REGISTER (CcSoundPanel, cc_sound_panel)
+@@ -73,6 +83,104 @@ enum {
+ };
+ 
+ #define KEY_SOUNDS_SCHEMA "org.gnome.desktop.sound"
++#define SPEAKERS_SCHEMA "io.github.byloth.mac-linux.speakers"
++#define SPEAKERS_SINK "mac_speakers"
++
++/* The macOS Music equalizer presets applied by mac-speakers, by their English names (the GSettings value) */
++static const char *equalizer_presets[] = {
++    NC_ ("equalizer preset", "Acoustic"),
++    NC_ ("equalizer preset", "Bass Booster"),
++    NC_ ("equalizer preset", "Bass Reducer"),
++    NC_ ("equalizer preset", "Classical"),
++    NC_ ("equalizer preset", "Dance"),
++    NC_ ("equalizer preset", "Deep"),
++    NC_ ("equalizer preset", "Electronic"),
++    NC_ ("equalizer preset", "Flat"),
++    NC_ ("equalizer preset", "Hip-Hop"),
++    NC_ ("equalizer preset", "Jazz"),
++    NC_ ("equalizer preset", "Latin"),
++    NC_ ("equalizer preset", "Loudness"),
++    NC_ ("equalizer preset", "Lounge"),
++    NC_ ("equalizer preset", "Piano"),
++    NC_ ("equalizer preset", "Pop"),
++    NC_ ("equalizer preset", "R&B"),
++    NC_ ("equalizer preset", "Rock"),
++    NC_ ("equalizer preset", "Small Speakers"),
++    NC_ ("equalizer preset", "Spoken Word"),
++    NC_ ("equalizer preset", "Treble Booster"),
++    NC_ ("equalizer preset", "Treble Reducer"),
++    NC_ ("equalizer preset", "Vocal Booster"),
++};
++G_STATIC_ASSERT (G_N_ELEMENTS (equalizer_presets) == N_EQUALIZER_PRESETS);
++
++static int
++equalizer_compare (gconstpointer a, gconstpointer b)
++{
++    return g_utf8_collate (g_dpgettext2 (GETTEXT_PACKAGE, "equalizer preset", *(const char **) a),
++                           g_dpgettext2 (GETTEXT_PACKAGE, "equalizer preset", *(const char **) b));
++}
++
++static void
++equalizer_preset_changed_cb (CcSoundPanel *self)
++{
++    g_autofree char *preset = g_settings_get_string (self->speakers_settings, "preset");
++    guint i;
++
++    for (i = 0; i < G_N_ELEMENTS (equalizer_presets); i++)
++        if (g_strcmp0 (self->equalizer_ids[i], preset) == 0)
++            break;
++    if (i == G_N_ELEMENTS (equalizer_presets) || adw_combo_row_get_selected (self->equalizer_preset_row) == i)
++        return;
++
++    self->equalizer_updating = TRUE;
++    adw_combo_row_set_selected (self->equalizer_preset_row, i);
++    self->equalizer_updating = FALSE;
++}
++
++static void
++equalizer_selected_cb (CcSoundPanel *self)
++{
++    guint i = adw_combo_row_get_selected (self->equalizer_preset_row);
++
++    if (self->equalizer_updating || i >= G_N_ELEMENTS (equalizer_presets))
++        return;
++    g_settings_set_string (self->speakers_settings, "preset", self->equalizer_ids[i]);
++}
++
++static void
++setup_equalizer (CcSoundPanel *self)
++{
++    GSettingsSchemaSource *source = g_settings_schema_source_get_default ();
++    g_autoptr (GSettingsSchema) schema = NULL;
++    g_autoptr (GtkStringList) names = NULL;
++    guint i;
++
++    if (source)
++        schema = g_settings_schema_source_lookup (source, SPEAKERS_SCHEMA, TRUE);
++    if (!schema)
++        return;
++    self->speakers_settings = g_settings_new_full (schema, NULL, NULL);
++
++    /* listed in the alphabetical order of the translated names, as macOS does */
++    for (i = 0; i < G_N_ELEMENTS (equalizer_presets); i++)
++        self->equalizer_ids[i] = equalizer_presets[i];
++    qsort (self->equalizer_ids, G_N_ELEMENTS (equalizer_presets), sizeof (char *), equalizer_compare);
++
++    names = gtk_string_list_new (NULL);
++    for (i = 0; i < G_N_ELEMENTS (equalizer_presets); i++)
++        gtk_string_list_append (names, g_dpgettext2 (GETTEXT_PACKAGE, "equalizer preset", self->equalizer_ids[i]));
++    adw_combo_row_set_model (self->equalizer_preset_row, G_LIST_MODEL (names));
++
++    equalizer_preset_changed_cb (self);
++    g_signal_connect_object (self->speakers_settings, "changed::preset",
++                             G_CALLBACK (equalizer_preset_changed_cb), self, G_CONNECT_SWAPPED);
++    g_signal_connect_object (self->equalizer_preset_row, "notify::selected",
++                             G_CALLBACK (equalizer_selected_cb), self, G_CONNECT_SWAPPED);
++
++    /* the switch: turning it on also expands the row (AdwExpanderRow), turning it off collapses it */
++    g_settings_bind (self->speakers_settings, "enabled", self->equalizer_row, "enable-expansion",
++                     G_SETTINGS_BIND_DEFAULT);
++}
+ 
+ static void
+ update_alert_sound_label (CcSoundPanel *self)
+@@ -108,6 +216,11 @@ set_output_stream (CcSoundPanel *self, GvcMixerStream *stream)
+ 
+     gtk_widget_set_visible (GTK_WIDGET (self->fade_row), can_fade);
+     gtk_widget_set_visible (GTK_WIDGET (self->subwoofer_row), has_lfe);
++
++    /* the presets apply to mac-speakers' output (built-in speakers, or the headphone jack) */
++    gtk_widget_set_visible (GTK_WIDGET (self->equalizer_row),
++                            self->speakers_settings != NULL && stream != NULL &&
++                                g_strcmp0 (gvc_mixer_stream_get_name (stream), SPEAKERS_SINK) == 0);
+ }
+ 
+ static void
+@@ -211,6 +324,7 @@ cc_sound_panel_finalize (GObject *object)
+ 
+     g_clear_object (&self->mixer_control);
+     g_clear_object (&self->sound_settings);
++    g_clear_object (&self->speakers_settings);
+ 
+     G_OBJECT_CLASS (cc_sound_panel_parent_class)->finalize (object);
+ }
+@@ -232,6 +346,8 @@ cc_sound_panel_class_init (CcSoundPanelClass *klass)
+     gtk_widget_class_bind_template_child (widget_class, CcSoundPanel, output_level_bar);
+     gtk_widget_class_bind_template_child (widget_class, CcSoundPanel, output_device_combo_row);
+     gtk_widget_class_bind_template_child (widget_class, CcSoundPanel, output_profile_combo_row);
++    gtk_widget_class_bind_template_child (widget_class, CcSoundPanel, equalizer_row);
++    gtk_widget_class_bind_template_child (widget_class, CcSoundPanel, equalizer_preset_row);
+     gtk_widget_class_bind_template_child (widget_class, CcSoundPanel, output_volume_slider);
+     gtk_widget_class_bind_template_child (widget_class, CcSoundPanel, balance_slider);
+     gtk_widget_class_bind_template_child (widget_class, CcSoundPanel, fade_row);
+@@ -273,6 +389,8 @@ cc_sound_panel_init (CcSoundPanel *self)
+                              G_CALLBACK (allow_amplified_changed_cb), self, G_CONNECT_SWAPPED);
+     allow_amplified_changed_cb (self);
+ 
++    setup_equalizer (self);
++
+     self->mixer_control = gvc_mixer_control_new ("GNOME Settings");
+ 
+     cc_volume_slider_set_mixer_control (self->input_volume_slider, self->mixer_control);
+-- 
+2.56.1
+

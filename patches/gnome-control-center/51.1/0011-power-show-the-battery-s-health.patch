@@ -1,0 +1,93 @@
+From 2c57369c5cbe94a28e43618eb32402197040d717 Mon Sep 17 00:00:00 2001
+From: Matteo Bilotta <me@byloth.dev>
+Date: Wed, 11 Nov 2026 15:30:14 +0100
+Subject: [PATCH 11/11] power: show the battery's health
+
+macOS shows, next to the cycle count, the battery's condition and its
+maximum capacity. UPower reports how much of its design capacity the battery
+still holds (Capacity, from the kernel's charge_full and
+charge_full_design): when it is known, add a "Battery Health" row under the
+charge cycles, with the maximum capacity as subtitle and the verdict at the
+end of the row: "Normal" from 80% up, "Service Recommended" below.
+
+80% is the capacity Apple designs its notebook batteries to keep at the
+maximum cycle count, and what macOS's "Service Recommended" is reported to
+follow; the exact rule macOS applies is not published.
+
+The rows that are not batteries keep the order they were added in.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ panels/power/cc-power-panel.c | 42 ++++++++++++++++++++++++++++++++++-
+ 1 file changed, 41 insertions(+), 1 deletion(-)
+
+diff --git a/panels/power/cc-power-panel.c b/panels/power/cc-power-panel.c
+index 882faa2..70e092e 100644
+--- a/panels/power/cc-power-panel.c
++++ b/panels/power/cc-power-panel.c
+@@ -152,6 +152,42 @@ add_battery_cycles (CcPowerPanel *self, UpDevice *device)
+   label = gtk_label_new (text);
+   gtk_widget_set_valign (label, GTK_ALIGN_CENTER);
+   adw_action_row_add_suffix (ADW_ACTION_ROW (row), label);
++  g_object_set_data (G_OBJECT (row), "mac-info-order", GINT_TO_POINTER (1));
++  gtk_list_box_append (self->battery_listbox, row);
++}
++
++/* Below this share of its design capacity a battery is reported as worn. Apple designs its notebook batteries to
++ * keep 80% of the original capacity at the maximum cycle count, and macOS's "Service Recommended" is reported
++ * below that; the exact rule macOS applies is not published. */
++#define BATTERY_HEALTH_NORMAL_MIN 80
++
++/* The battery's health, as macOS shows it ("Condition" and "Maximum Capacity"), under the charge cycles: how much
++ * of its design capacity the battery still holds (UPower Capacity, from the kernel's charge_full and
++ * charge_full_design; 0 when unknown), and what that means. */
++static void
++add_battery_health (CcPowerPanel *self, UpDevice *device)
++{
++  gdouble capacity = 0;
++  gint percent;
++  GtkWidget *row, *label;
++  g_autofree gchar *subtitle = NULL;
++
++  g_object_get (device, "capacity", &capacity, NULL);
++  if (capacity <= 0)
++    return;
++
++  percent = (gint) (MIN (capacity, 100) + 0.5);
++  /* Translators: %d is the share of its original (design) capacity that the battery still holds, in percent */
++  subtitle = g_strdup_printf (_("Maximum capacity: %d%%"), percent);
++  row = adw_action_row_new ();
++  adw_preferences_row_set_title (ADW_PREFERENCES_ROW (row), _("Battery Health"));
++  adw_action_row_set_subtitle (ADW_ACTION_ROW (row), subtitle);
++  label = gtk_label_new (percent >= BATTERY_HEALTH_NORMAL_MIN ? _("Normal") : _("Service Recommended"));
++  gtk_widget_set_valign (label, GTK_ALIGN_CENTER);
++  if (percent < BATTERY_HEALTH_NORMAL_MIN)
++    gtk_widget_add_css_class (label, "warning");
++  adw_action_row_add_suffix (ADW_ACTION_ROW (row), label);
++  g_object_set_data (G_OBJECT (row), "mac-info-order", GINT_TO_POINTER (2));
+   gtk_list_box_append (self->battery_listbox, row);
+ }
+ 
+@@ -335,6 +371,7 @@ up_client_changed (CcPowerPanel *self)
+         } else if (kind == UP_DEVICE_KIND_BATTERY && is_power_supply && !on_ups && n_batteries == 1) {
+             add_battery (self, device, TRUE);
+             add_battery_cycles (self, device);
++            add_battery_health (self, device);
+         } else if (kind == UP_DEVICE_KIND_BATTERY && is_power_supply) {
+             add_battery (self, device, FALSE);
+         } else {
+@@ -1163,7 +1200,10 @@ battery_sort_func (GtkListBoxRow *a, GtkListBoxRow *b, gpointer data)
+     UpDeviceKind a_kind;
+     UpDeviceKind b_kind;
+ 
+-    /* rows that are not batteries (charge cycles) go last */
++    /* rows that are not batteries (charge cycles, battery health) go last, in the order they were given */
++    if (!CC_IS_BATTERY_ROW (a) && !CC_IS_BATTERY_ROW (b))
++        return GPOINTER_TO_INT (g_object_get_data (G_OBJECT (a), "mac-info-order")) -
++               GPOINTER_TO_INT (g_object_get_data (G_OBJECT (b), "mac-info-order"));
+     if (!CC_IS_BATTERY_ROW (a) || !CC_IS_BATTERY_ROW (b))
+         return (gint) !CC_IS_BATTERY_ROW (a) - (gint) !CC_IS_BATTERY_ROW (b);
+ 
+-- 
+2.56.1
+

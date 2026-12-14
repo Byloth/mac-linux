@@ -1,0 +1,83 @@
+From 2de1c158f8f87ecaf22858bb3599fd1b9a1c88b6 Mon Sep 17 00:00:00 2001
+From: Matteo Bilotta <me@byloth.dev>
+Date: Wed, 25 Nov 2026 00:31:29 +0100
+Subject: [PATCH 28/32] drm/i915/fbc: enable FBC by default on the Haswell
+ MacBookPro11,4/11,5
+
+i915 enables FBC by default on Broadwell and on display version 9 and
+later; on Haswell it stays off unless i915.enable_fbc=1 is given.
+
+On the MacBookPro11,5 (i7-4980HQ, 2880x1800 eDP panel at 337.75 MHz) this
+costs 3 W whenever the panel is on. With an idle screen:
+
+  FBC off: package 91 % in PC2, 2 % in PC3, 5.2 W; 14.9 W at the battery
+  FBC on:  package  3 % in PC2, 91 % in PC3, 4.05 W; 11.9 W at the battery
+
+The LP watermarks are the same in both cases (levels 1 to 3 enabled, level
+4 does not fit the FIFO at this resolution), so it is FBC itself that the
+package needs to leave PC2. macOS runs the same machine with FBC enabled and reaches package C6 with
+the panel on.
+
+Turn the default on for this machine and for the MacBookPro11,4, which is
+the same board without the discrete GPU. i915.enable_fbc=0 still turns it
+off.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/i915/display/intel_fbc.c | 26 ++++++++++++++++++++++++
+ 1 file changed, 26 insertions(+)
+
+diff --git a/drivers/gpu/drm/i915/display/intel_fbc.c b/drivers/gpu/drm/i915/display/intel_fbc.c
+index f61b4a2..7aa2e1b 100644
+--- a/drivers/gpu/drm/i915/display/intel_fbc.c
++++ b/drivers/gpu/drm/i915/display/intel_fbc.c
+@@ -39,6 +39,7 @@
+  */
+ 
+ #include <linux/debugfs.h>
++#include <linux/dmi.h>
+ #include <linux/string_helpers.h>
+ 
+ #include <drm/drm_blend.h>
+@@ -2266,6 +2267,27 @@ void intel_fbc_read_underrun_dbg_info(struct intel_display *display,
+ 			pipe_name(pipe));
+ }
+ 
++/*
++ * Haswell machines where FBC is known to work and to matter: the firmware's
++ * own OS runs them with FBC on, and with their 2880x1800 panel lit the package
++ * stays in PC2 without FBC and reaches PC3 with it.
++ */
++static const struct dmi_system_id intel_fbc_hsw_enable_list[] = {
++	{
++		.matches = {
++			DMI_MATCH(DMI_SYS_VENDOR, "Apple Inc."),
++			DMI_MATCH(DMI_PRODUCT_NAME, "MacBookPro11,4"),
++		},
++	},
++	{
++		.matches = {
++			DMI_MATCH(DMI_SYS_VENDOR, "Apple Inc."),
++			DMI_MATCH(DMI_PRODUCT_NAME, "MacBookPro11,5"),
++		},
++	},
++	{ }
++};
++
+ /*
+  * The DDX driver changes its behavior depending on the value it reads from
+  * i915.enable_fbc, so sanitize it by translating the default value into either
+@@ -2286,6 +2308,10 @@ static int intel_sanitize_fbc_option(struct intel_display *display)
+ 	if (display->platform.broadwell || DISPLAY_VER(display) >= 9)
+ 		return 1;
+ 
++	if (display->platform.haswell &&
++	    dmi_check_system(intel_fbc_hsw_enable_list))
++		return 1;
++
+ 	return 0;
+ }
+ 
+-- 
+2.56.1
+

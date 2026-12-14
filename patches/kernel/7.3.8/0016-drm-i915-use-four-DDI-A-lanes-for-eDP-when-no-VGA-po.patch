@@ -1,0 +1,84 @@
+From 4804e800df92f113503e6c517e5060c2a1e44669 Mon Sep 17 00:00:00 2001
+From: Matteo Bilotta <me@byloth.dev>
+Date: Fri, 6 Nov 2026 15:55:44 +0100
+Subject: [PATCH 16/32] drm/i915: use four DDI A lanes for eDP when no VGA port
+ shares them
+
+On Haswell and Broadwell, DDI E, the FDI link to the PCH VGA port, shares
+two of DDI A's four lanes; DDI_BUF_CTL(A) bit DDI_A_4_LANES gives all
+four to DDI A. i915 reads that bit as the firmware left it, and the
+existing comment already notes that some BIOSes do not set it when eDP
+was not lit at boot; the bit is only forced on Broxton and Geminilake.
+
+Dual-GPU MacBook Pros (MacBookPro11,5: Haswell + AMD, Apple gmux) hit
+this: when the firmware drives the panel from the discrete GPU (after
+macOS, which deletes the gpu-power-prefs EFI variable) and apple-gmux
+switches it to the integrated GPU at probe, DDI_A_4_LANES is clear, i915
+limits eDP to two lanes, and the panel's only mode is rejected:
+
+  Rejected mode: "2880x1800": 60 337750 ... (CLOCK_HIGH)
+  [CONNECTOR:93:eDP-1] no mode found
+  Cannot find any crtc or sizes
+
+(337.75 MHz x 24 bpp = 8.1 Gbit/s; the sink does 2.7 Gbit/s per lane,
+two lanes give 4.3 Gbit/s after 8b/10b.) The AUX channel, DPCD and EDID
+are fine; only the lane count is wrong, and the screen stays black.
+
+Force DDI_A_4_LANES on Haswell/Broadwell when port A is eDP and no VGA
+(CRT) encoder was registered: then nothing else can use those lanes. The
+CRT encoder is set up before the DDI ones in intel_setup_outputs(). When
+the bit is forced, i915 also programs it when enabling the port, as for
+Broxton/Geminilake.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/i915/display/intel_ddi.c | 26 ++++++++++++++++++++++++
+ 1 file changed, 26 insertions(+)
+
+diff --git a/drivers/gpu/drm/i915/display/intel_ddi.c b/drivers/gpu/drm/i915/display/intel_ddi.c
+index 61e165e..70ac6d2 100644
+--- a/drivers/gpu/drm/i915/display/intel_ddi.c
++++ b/drivers/gpu/drm/i915/display/intel_ddi.c
+@@ -4960,6 +4960,17 @@ static int intel_ddi_init_hdmi_connector(struct intel_digital_port *dig_port)
+ 	return 0;
+ }
+ 
++static bool intel_ddi_crt_registered(struct intel_display *display)
++{
++	struct intel_encoder *encoder;
++
++	for_each_intel_encoder(display->drm, encoder)
++		if (encoder->type == INTEL_OUTPUT_ANALOG)
++			return true;
++
++	return false;
++}
++
+ static bool intel_ddi_a_force_4_lanes(struct intel_digital_port *dig_port)
+ {
+ 	struct intel_display *display = to_intel_display(dig_port);
+@@ -4976,6 +4987,21 @@ static bool intel_ddi_a_force_4_lanes(struct intel_digital_port *dig_port)
+ 	if (display->platform.geminilake || display->platform.broxton)
+ 		return true;
+ 
++	/*
++	 * Haswell/Broadwell: DDI E, the FDI link to the PCH VGA port, shares
++	 * two of DDI A's lanes. With no VGA port (the CRT encoder is set up
++	 * before the DDI ones), eDP on port A can use all four, but only a
++	 * firmware that lit the panel up through this GPU sets DDI_A_4_LANES.
++	 * Dual-GPU Macs whose firmware drove the panel from the discrete GPU,
++	 * switched to this one later by apple-gmux, leave it clear: with two
++	 * lanes the native mode of a 2880x1800 panel is rejected (CLOCK_HIGH)
++	 * and the screen stays black.
++	 */
++	if ((display->platform.haswell || display->platform.broadwell) &&
++	    intel_bios_encoder_supports_edp(dig_port->base.devdata) &&
++	    !intel_ddi_crt_registered(display))
++		return true;
++
+ 	return false;
+ }
+ 
+-- 
+2.56.1
+

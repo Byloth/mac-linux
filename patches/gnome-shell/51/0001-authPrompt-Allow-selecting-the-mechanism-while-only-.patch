@@ -1,0 +1,56 @@
+From 45fa699157c5c4bf3002293d68d3dcdfe8a4080a Mon Sep 17 00:00:00 2001
+From: Matteo Bilotta <me@byloth.dev>
+Date: Tue, 17 Nov 2026 22:27:14 +0100
+Subject: [PATCH 1/3] authPrompt: Allow selecting the mechanism while only a
+ preemptive answer is pending
+
+AuthPrompt.selectMechanism() refuses to change the mechanism while the
+verification is in progress. But the prompt also enters that state when
+the entry is activated before any service has asked a question, to keep
+the text as a preemptive answer. If that happens before the first
+'mechanisms-changed', the initial selection of the default mechanism is
+refused as well. The legacy auth service only forwards the questions of
+the selected mechanism, so the password question never reaches the prompt:
+the unlock dialog shows the user without an entry until the prompt is
+reset by going back to the clock.
+
+This is easy to hit on the lock screen: wake the machine from suspend with
+Return. The key that wakes the screen is delivered to the new prompt's
+entry as an empty answer.
+
+Only refuse while a service is waiting for the verification of an answer
+it asked for.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ js/gdm/authPrompt.js | 14 +++++++++-----
+ 1 file changed, 9 insertions(+), 5 deletions(-)
+
+diff --git a/js/gdm/authPrompt.js b/js/gdm/authPrompt.js
+index e5371ea..0746b75 100644
+--- a/js/gdm/authPrompt.js
++++ b/js/gdm/authPrompt.js
+@@ -929,11 +929,15 @@ export const AuthPrompt = GObject.registerClass({
+     }
+ 
+     selectMechanism(mechanism) {
+-        const invalidStatus = [
+-            AuthPromptStatus.VERIFICATION_SUCCEEDED,
+-            AuthPromptStatus.VERIFICATION_IN_PROGRESS,
+-        ];
+-        if (invalidStatus.includes(this.verificationStatus))
++        // The mechanism cannot change while an answer is being verified.
++        // If no service has asked anything yet, all that is in progress is
++        // an answer given ahead of the question (see _activateNext()): the
++        // mechanism still has to be selected for the question to arrive
++        const answerPending =
++            this.verificationStatus === AuthPromptStatus.VERIFICATION_IN_PROGRESS &&
++            this._queryingService;
++        if (this.verificationStatus === AuthPromptStatus.VERIFICATION_SUCCEEDED ||
++            answerPending)
+             return false;
+ 
+         const oldPromptStep = this.promptStep;
+-- 
+2.56.1
+

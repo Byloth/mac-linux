@@ -1,0 +1,131 @@
+From c16af9fcd9f77b851b5eb5c2b65c6329cb05123b Mon Sep 17 00:00:00 2001
+From: Matteo Bilotta <me@byloth.dev>
+Date: Tue, 17 Nov 2026 19:45:35 +0100
+Subject: [PATCH 26/32] drm/i915/fbdev: discard the image inherited from the
+ BIOS once userspace has had the display
+
+A framebuffer taken over from the BIOS keeps the firmware's image, so that
+the boot splash can take the display over without a flicker. With the
+deferred fbcon takeover nothing ever draws over it. Every time the fbdev
+console is restored after a userspace client has gone (drm_lastclose()),
+e.g. in the gap between a desktop session and the login screen, or before
+the shutdown splash, the firmware's logo is shown again. Whether it is
+there depends on how the machine came up: it is gone after a suspend
+(intelfb_set_suspend() clears a stolen framebuffer on resume) and it was
+never there if the firmware drew on another GPU.
+
+Clear the inherited image when a file that was DRM master is closed. At
+that point userspace has had the display, so the boot hand-over is over,
+and the console is not on screen (either another client still has the
+device open, or the restore follows). The console is restored empty from
+then on, in every case.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/i915/display/intel_fbdev.c | 37 ++++++++++++++++++++++
+ drivers/gpu/drm/i915/display/intel_fbdev.h |  4 +++
+ drivers/gpu/drm/i915/i915_driver.c         |  4 +++
+ 3 files changed, 45 insertions(+)
+
+diff --git a/drivers/gpu/drm/i915/display/intel_fbdev.c b/drivers/gpu/drm/i915/display/intel_fbdev.c
+index fb099a8..56586f6 100644
+--- a/drivers/gpu/drm/i915/display/intel_fbdev.c
++++ b/drivers/gpu/drm/i915/display/intel_fbdev.c
+@@ -61,6 +61,8 @@
+ struct intel_fbdev {
+ 	struct intel_framebuffer *fb;
+ 	struct i915_vma *vma;
++	/* the framebuffer was inherited from the BIOS and still holds its image */
++	bool bios_image;
+ };
+ 
+ static struct intel_fbdev *to_intel_fbdev(struct drm_fb_helper *fb_helper)
+@@ -200,6 +202,40 @@ static void intelfb_set_suspend(struct drm_fb_helper *fb_helper, bool suspend)
+ 	fb_set_suspend(info, suspend);
+ }
+ 
++/**
++ * intel_fbdev_discard_bios_image - clear the image inherited from the BIOS
++ * @display: display device
++ *
++ * A framebuffer taken over from the BIOS keeps the firmware's image, so that
++ * the boot splash can take the display over without a flicker. With the
++ * deferred fbcon takeover nothing ever draws over it: every time the console
++ * is restored after a userspace client has gone, e.g. between a desktop
++ * session and the login screen, the firmware's logo shows up again, unless
++ * the image happens to have been lost on the way (it is cleared on resume).
++ *
++ * Called when a file that was DRM master is closed: userspace has had the
++ * display, the boot hand-over is over and the console is not on screen at
++ * this point. From then on the console is restored empty.
++ */
++void intel_fbdev_discard_bios_image(struct intel_display *display)
++{
++	struct intel_fbdev *ifbdev = display->fbdev.fbdev;
++	struct drm_fb_helper *fb_helper = display->drm->fb_helper;
++	struct fb_info *info;
++
++	if (!ifbdev || !READ_ONCE(ifbdev->bios_image) || !fb_helper)
++		return;
++
++	mutex_lock(&fb_helper->lock);
++	info = fb_helper->info;
++	if (ifbdev->bios_image && info && info->screen_base) {
++		with_intel_display_rpm(display)
++			memset_io(info->screen_base, 0, info->screen_size);
++		ifbdev->bios_image = false;
++	}
++	mutex_unlock(&fb_helper->lock);
++}
++
+ static const struct drm_fb_helper_funcs intel_fb_helper_funcs = {
+ 	.fb_dirty = intelfb_dirty,
+ 	.fb_restore = intelfb_restore,
+@@ -370,6 +406,7 @@ int intel_fbdev_driver_fbdev_probe(struct drm_fb_helper *helper,
+ 	drm_dbg_kms(display->drm, "allocated %dx%d fb\n", fb->base.width, fb->base.height);
+ 	ifbdev->fb = fb;
+ 	ifbdev->vma = vma;
++	ifbdev->bios_image = prealloc;
+ 
+ 	intel_display_rpm_put(display, wakeref);
+ 
+diff --git a/drivers/gpu/drm/i915/display/intel_fbdev.h b/drivers/gpu/drm/i915/display/intel_fbdev.h
+index 0ae36d3..35b5fcc 100644
+--- a/drivers/gpu/drm/i915/display/intel_fbdev.h
++++ b/drivers/gpu/drm/i915/display/intel_fbdev.h
+@@ -23,6 +23,7 @@ int intel_fbdev_driver_fbdev_probe(struct drm_fb_helper *helper,
+ void intel_fbdev_setup(struct intel_display *display);
+ struct intel_framebuffer *intel_fbdev_framebuffer(struct intel_fbdev *fbdev);
+ void intel_fbdev_get_map(struct intel_display *display, struct iosys_map *map);
++void intel_fbdev_discard_bios_image(struct intel_display *display);
+ #else
+ #define INTEL_FBDEV_DRIVER_OPS \
+ 	.fbdev_probe = NULL
+@@ -36,6 +37,9 @@ static inline struct intel_framebuffer *intel_fbdev_framebuffer(struct intel_fbd
+ static inline void intel_fbdev_get_map(struct intel_display *display, struct iosys_map *map)
+ {
+ }
++static inline void intel_fbdev_discard_bios_image(struct intel_display *display)
++{
++}
+ #endif
+ 
+ #endif /* __INTEL_FBDEV_H__ */
+diff --git a/drivers/gpu/drm/i915/i915_driver.c b/drivers/gpu/drm/i915/i915_driver.c
+index ce6d209..82d92ea 100644
+--- a/drivers/gpu/drm/i915/i915_driver.c
++++ b/drivers/gpu/drm/i915/i915_driver.c
+@@ -1004,6 +1004,10 @@ static void i915_driver_postclose(struct drm_device *dev, struct drm_file *file)
+ {
+ 	struct drm_i915_file_private *file_priv = file->driver_priv;
+ 
++	/* userspace has had the display: the BIOS image has done its job */
++	if (file->was_master)
++		intel_fbdev_discard_bios_image(to_i915(dev)->display);
++
+ 	i915_gem_context_close(file);
+ 	i915_drm_client_put(file_priv->client);
+ 
+-- 
+2.56.1
+

@@ -1,0 +1,94 @@
+From 24a73ed0d68d94b9bd4643a160ebe93086f11da9 Mon Sep 17 00:00:00 2001
+From: Matteo Bilotta <me@byloth.dev>
+Date: Sun, 1 Nov 2026 16:35:14 +0100
+Subject: [PATCH 01/32] drm/client: reset color management when restoring the
+ display
+
+The client (fbdev console, boot splash handover) draws with an identity
+color transform, but drm_client_modeset_commit_atomic() builds its state on
+top of the current CRTC and plane state and keeps the color management of
+the previous DRM master. A compositor that programmed a gamma ramp, e.g. a
+"night light" filter, and then exits or drops master leaves the console
+tinted until the next master reprograms the CRTC.
+
+Clear DEGAMMA_LUT, CTM and GAMMA_LUT on the CRTCs and the color pipeline of
+the planes when the client restores its configuration, so the console looks
+the same as at boot regardless of what ran before it.
+
+Seen on a MacBookPro11,5 (i915): with GNOME's night light active, the Apple
+logo of the console shown between the session and the shutdown splash was
+orange, without it the handover was seamless.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/drm_client_modeset.c | 26 ++++++++++++++++++++++++++
+ 1 file changed, 26 insertions(+)
+
+diff --git a/drivers/gpu/drm/drm_client_modeset.c b/drivers/gpu/drm/drm_client_modeset.c
+index 0080a8e..4bc2ac7 100644
+--- a/drivers/gpu/drm/drm_client_modeset.c
++++ b/drivers/gpu/drm/drm_client_modeset.c
+@@ -16,6 +16,7 @@
+ #include <linux/string_helpers.h>
+ 
+ #include <drm/drm_atomic.h>
++#include <drm/drm_atomic_uapi.h>
+ #include <drm/drm_client.h>
+ #include <drm/drm_connector.h>
+ #include <drm/drm_crtc.h>
+@@ -24,6 +25,7 @@
+ #include <drm/drm_edid.h>
+ #include <drm/drm_encoder.h>
+ #include <drm/drm_print.h>
++#include <drm/drm_property.h>
+ 
+ #include "drm_crtc_internal.h"
+ #include "drm_internal.h"
+@@ -1031,6 +1033,24 @@ bool drm_client_rotation(struct drm_mode_set *modeset, unsigned int *rotation)
+ }
+ EXPORT_SYMBOL(drm_client_rotation);
+ 
++/*
++ * The client draws with an identity color transform, but the CRTC keeps the
++ * color management of the previous DRM master: a compositor that set a gamma
++ * ramp (e.g. a "night light" filter) and exited leaves the console tinted
++ * until the next master changes it. Reset it, as the CRTC is at boot.
++ */
++static void drm_client_modeset_reset_color_mgmt(struct drm_atomic_commit *state,
++						struct drm_crtc *crtc)
++{
++	struct drm_crtc_state *crtc_state = drm_atomic_get_new_crtc_state(state, crtc);
++	bool replaced = false;
++
++	replaced |= drm_property_replace_blob(&crtc_state->degamma_lut, NULL);
++	replaced |= drm_property_replace_blob(&crtc_state->ctm, NULL);
++	replaced |= drm_property_replace_blob(&crtc_state->gamma_lut, NULL);
++	crtc_state->color_mgmt_changed |= replaced;
++}
++
+ static int drm_client_modeset_commit_atomic(struct drm_client_dev *client, bool active, bool check)
+ {
+ 	struct drm_device *dev = client->dev;
+@@ -1061,6 +1081,10 @@ retry:
+ 
+ 		plane_state->rotation = DRM_MODE_ROTATE_0;
+ 
++		/* no color pipeline left over from the previous master */
++		plane_state->color_mgmt_changed |=
++			drm_atomic_set_colorop_for_plane(plane_state, NULL);
++
+ 		/* disable non-primary: */
+ 		if (plane->type == DRM_PLANE_TYPE_PRIMARY)
+ 			continue;
+@@ -1086,6 +1110,8 @@ retry:
+ 		if (ret != 0)
+ 			goto out_state;
+ 
++		drm_client_modeset_reset_color_mgmt(state, mode_set->crtc);
++
+ 		/*
+ 		 * __drm_atomic_helper_set_config() sets active when a
+ 		 * mode is set, unconditionally clear it if we force DPMS off
+-- 
+2.56.1
+

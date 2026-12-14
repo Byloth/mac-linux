@@ -1,0 +1,127 @@
+From ba18e6db226f3b831239a72067cf88903b5a2444 Mon Sep 17 00:00:00 2001
+From: Matteo Bilotta <me@byloth.dev>
+Date: Tue, 17 Nov 2026 19:35:12 +0100
+Subject: [PATCH 25/32] drm/amdgpu: turn the outputs of an Apple gmux discrete
+ GPU off at the last close
+
+An Apple gmux discrete GPU whose panel is muxed to the integrated GPU gets
+no fbdev client (it has no console to show). Without an in-kernel client
+nothing takes the outputs back when the last user closes the device: an
+external display keeps scanning out the last framebuffer of a desktop
+session that has ended, windows included, until the next compositor sets a
+mode. On the internal panel the integrated GPU's fbdev client restores the
+console at that moment.
+
+Register a DRM client that owns no mode for that case. Its restore
+callback, called from drm_lastclose(), commits the empty configuration,
+which turns every plane and CRTC off. A runtime suspended device has them
+off already and is left alone.
+
+Tested on a MacBookPro11,5 with a TV on HDMI: at logout the TV goes black
+instead of showing the session's last frame, the internal panel is not
+affected.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/amd/amdgpu/amdgpu.h     |  3 ++
+ drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c | 49 +++++++++++++++++++++++++
+ 2 files changed, 52 insertions(+)
+
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu.h b/drivers/gpu/drm/amd/amdgpu/amdgpu.h
+index ca28333..d256294 100644
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu.h
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu.h
+@@ -49,6 +49,7 @@
+ #include <drm/ttm/ttm_bo.h>
+ #include <drm/ttm/ttm_placement.h>
+ 
++#include <drm/drm_client.h>
+ #include <drm/amdgpu_drm.h>
+ #include <drm/drm_gem.h>
+ #include <drm/drm_ioctl.h>
+@@ -893,6 +894,8 @@ struct amdgpu_device {
+ 	bool                            gmux_left_off;
+ 	/* Apple gmux PX: the internal panel is muxed to this GPU (boot detection) */
+ 	bool                            gmux_drives_panel;
++	/* Apple gmux PX without a console: turns the outputs off at the last close */
++	struct drm_client_dev           gmux_blank_client;
+ 	bool                            has_pr3;
+ 
+ 	bool                            ucode_sysfs_en;
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c
+index 4225895..6b2dc8c 100644
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c
+@@ -24,6 +24,7 @@
+ 
+ #include <drm/amdgpu_drm.h>
+ #include <drm/clients/drm_client_setup.h>
++#include <drm/drm_client.h>
+ #include <drm/drm_drv.h>
+ #include <drm/drm_fbdev_ttm.h>
+ #include <drm/drm_gem.h>
+@@ -2415,6 +2416,50 @@ static bool amdgpu_gmux_panel_elsewhere(struct amdgpu_device *adev)
+ 	return !panel;
+ }
+ 
++/*
++ * An Apple gmux discrete GPU without a console has no in-kernel client, so
++ * nothing takes its outputs back when the last user closes the device: an
++ * external display keeps showing the last frame of a desktop session that
++ * has ended, until the next compositor sets a mode. This client owns no
++ * mode: restoring it turns every plane and CRTC off. A runtime suspended
++ * device has them off already.
++ *
++ * drm_lastclose() runs with no file open, hence no master; an open racing
++ * with it sets its own mode afterwards.
++ */
++static int amdgpu_gmux_blank_restore(struct drm_client_dev *client, bool force)
++{
++	struct device *dev = client->dev->dev;
++	int ret = 0;
++
++	if (pm_runtime_get_if_active(dev) > 0) {
++		ret = drm_client_modeset_commit(client);
++		pm_runtime_put_autosuspend(dev);
++	}
++
++	return ret;
++}
++
++static const struct drm_client_funcs amdgpu_gmux_blank_client_funcs = {
++	.owner		= THIS_MODULE,
++	.unregister	= drm_client_release,
++	.restore	= amdgpu_gmux_blank_restore,
++};
++
++static void amdgpu_gmux_blank_client_create(struct amdgpu_device *adev)
++{
++	int ret;
++
++	ret = drm_client_init(adev_to_drm(adev), &adev->gmux_blank_client,
++			      "gmux-blank", &amdgpu_gmux_blank_client_funcs);
++	if (ret) {
++		dev_warn(adev->dev, "Apple gmux: no client to blank the outputs (%d)\n", ret);
++		return;
++	}
++
++	drm_client_register(&adev->gmux_blank_client);
++}
++
+ static int amdgpu_pci_probe(struct pci_dev *pdev,
+ 			    const struct pci_device_id *ent)
+ {
+@@ -2524,6 +2569,10 @@ retry_init:
+ 			format = NULL;
+ 
+ 		drm_client_setup(adev_to_drm(adev), format);
++	} else if (adev->mode_info.mode_config_initialized &&
++		   !list_empty(&adev_to_drm(adev)->mode_config.connector_list) &&
++		   amdgpu_device_px_is_gmux(adev)) {
++		amdgpu_gmux_blank_client_create(adev);
+ 	}
+ 
+ 	ret = amdgpu_debugfs_init(adev);
+-- 
+2.56.1
+

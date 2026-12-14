@@ -1,0 +1,91 @@
+From f49ec13835dc435fb0eb5be66eb03afde8bf3cc0 Mon Sep 17 00:00:00 2001
+From: Matteo Bilotta <me@byloth.dev>
+Date: Wed, 4 Nov 2026 16:32:56 +0100
+Subject: [PATCH 15/32] drm/amdgpu: keep an Apple gmux discrete GPU that drives
+ the panel powered
+
+On dual-GPU Macs the firmware muxes the internal panel to the discrete GPU
+when the gpu-power-prefs EFI variable is missing (macOS deletes it). The
+gmux runtime PM support then powered that GPU off as soon as the displays
+were off (screen lock: no active CRTC), taking the panel's power and link
+with it. It was woken every minute (lock screen clock), until the eDP link
+failed to train ("enabling link 0 failed: 15") and the next system suspend
+never resumed.
+
+Record at probe whether the panel is on this GPU (the eDP boot detection
+already used for fbdev) and, if so, keep runtime PM forbidden and refuse
+runtime suspend even if it is allowed from sysfs.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/amd/amdgpu/amdgpu.h     |  2 ++
+ drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c | 24 ++++++++++++++++++++++--
+ 2 files changed, 24 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu.h b/drivers/gpu/drm/amd/amdgpu/amdgpu.h
+index 80eb9b9..ca28333 100644
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu.h
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu.h
+@@ -891,6 +891,8 @@ struct amdgpu_device {
+ 	bool                            in_runpm;
+ 	/* Apple gmux PX: left powered off across system suspend (amdgpu_pmops_suspend) */
+ 	bool                            gmux_left_off;
++	/* Apple gmux PX: the internal panel is muxed to this GPU (boot detection) */
++	bool                            gmux_drives_panel;
+ 	bool                            has_pr3;
+ 
+ 	bool                            ucode_sysfs_en;
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c
+index 8a9a608..4225895 100644
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c
+@@ -2510,9 +2510,11 @@ retry_init:
+ 	 * 3. don't init fbdev on an Apple gmux discrete GPU that does not drive
+ 	 *    the panel (the console is on the integrated GPU)
+ 	 */
++	adev->gmux_drives_panel = amdgpu_device_px_is_gmux(adev) &&
++				  !amdgpu_gmux_panel_elsewhere(adev);
+ 	if (adev->mode_info.mode_config_initialized &&
+ 	    !list_empty(&adev_to_drm(adev)->mode_config.connector_list) &&
+-	    !amdgpu_gmux_panel_elsewhere(adev)) {
++	    (!amdgpu_device_px_is_gmux(adev) || adev->gmux_drives_panel)) {
+ 		const struct drm_format_info *format;
+ 
+ 		/* select 8 bpp console on low vram cards */
+@@ -2540,7 +2542,16 @@ retry_init:
+ 		pm_runtime_use_autosuspend(ddev->dev);
+ 		pm_runtime_set_autosuspend_delay(ddev->dev, 5000);
+ 
+-		pm_runtime_allow(ddev->dev);
++		/*
++		 * Apple gmux PX with the panel muxed to this GPU (the firmware
++		 * does that when gpu-power-prefs is missing, e.g. after macOS):
++		 * powering it off takes the panel's power and link with it. Keep
++		 * runtime PM forbidden, as the PCI core left it.
++		 */
++		if (adev->gmux_drives_panel)
++			dev_info(adev->dev, "Apple gmux: this GPU drives the panel, kept powered\n");
++		else
++			pm_runtime_allow(ddev->dev);
+ 
+ 		pm_runtime_put_autosuspend(ddev->dev);
+ 
+@@ -2941,6 +2952,15 @@ static int amdgpu_pmops_runtime_checks(struct device *dev)
+ 		return -EBUSY;
+ 	}
+ 
++	/*
++	 * Apple gmux PX: never power off the GPU that drives the panel, also
++	 * when runtime PM is allowed from sysfs. With the displays off (screen
++	 * lock) amdgpu_runtime_idle_check_display() finds no active CRTC, the
++	 * gmux cut the power and, once back, the eDP link failed to train.
++	 */
++	if (adev->gmux_drives_panel)
++		return -EBUSY;
++
+ 	ret = amdgpu_runtime_idle_check_display(dev);
+ 	if (ret)
+ 		return ret;
+-- 
+2.56.1
+

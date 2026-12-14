@@ -1,0 +1,154 @@
+From 088d1ac6eb9daf0540367e369b59254cf426ee54 Mon Sep 17 00:00:00 2001
+From: Matteo Bilotta <me@byloth.dev>
+Date: Mon, 2 Nov 2026 14:39:44 +0100
+Subject: [PATCH 05/11] po: Italian translations for the MacBookPro11,5
+ additions
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ po/it.po | 132 +++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 132 insertions(+)
+
+diff --git a/po/it.po b/po/it.po
+index f8d5e8a..f2635fa 100644
+--- a/po/it.po
++++ b/po/it.po
+@@ -11323,3 +11323,135 @@ msgstr "Suoni di sistema"
+ 
+ #~ msgid "Add Enterprise User"
+ #~ msgstr "Aggiungi utente aziendale"
++
++# MacBookPro11,5 additions (mac-linux patches)
++msgid "Learned Brightness"
++msgstr "Luminosità appresa"
++
++msgid "Brightness changes made by hand teach automatic brightness"
++msgstr "La luminosità automatica impara dalle regolazioni manuali"
++
++msgid "Scroll S_peed"
++msgstr "Velocità di _scorrimento"
++
++msgid "Pinch Spee_d"
++msgstr "Velocità del _pinch"
++
++msgid "Charge Cycles"
++msgstr "Cicli di carica"
++
++msgid "Battery Health"
++msgstr "Salute della batteria"
++
++#, c-format
++msgid "Maximum capacity: %d%%"
++msgstr "Capacità massima: %d%%"
++
++msgid "Normal"
++msgstr "Normale"
++
++msgid "Service Recommended"
++msgstr "Assistenza consigliata"
++
++msgid "_Equalizer"
++msgstr "E_qualizzatore"
++
++msgctxt "equalizer preset"
++msgid "Acoustic"
++msgstr "Acustica"
++
++msgctxt "equalizer preset"
++msgid "Small Speakers"
++msgstr "Altoparlanti piccoli"
++
++msgctxt "equalizer preset"
++msgid "Treble Booster"
++msgstr "Aumenta alti"
++
++msgctxt "equalizer preset"
++msgid "Bass Booster"
++msgstr "Aumenta bassi"
++
++msgctxt "equalizer preset"
++msgid "Vocal Booster"
++msgstr "Aumenta voce"
++
++msgctxt "equalizer preset"
++msgid "Classical"
++msgstr "Classica"
++
++msgctxt "equalizer preset"
++msgid "Electronic"
++msgstr "Elettronica"
++
++msgctxt "equalizer preset"
++msgid "Latin"
++msgstr "Latina"
++
++msgctxt "equalizer preset"
++msgid "Spoken Word"
++msgstr "Parlato"
++
++msgctxt "equalizer preset"
++msgid "Treble Reducer"
++msgstr "Riduci alti"
++
++msgctxt "equalizer preset"
++msgid "Bass Reducer"
++msgstr "Riduci bassi"
++
++msgid "Battery _Usage"
++msgstr "_Utilizzo batteria"
++
++msgid "Last 24 Hours"
++msgstr "Ultime 24 ore"
++
++msgid "Last 10 Days"
++msgstr "Ultimi 10 giorni"
++
++msgid "Battery Usage by App"
++msgstr "Utilizzo della batteria per app"
++
++msgid ""
++"Estimated from the power measured on battery, shared among the apps by the "
++"processor time they used"
++msgstr ""
++"Stima basata sul consumo misurato a batteria, ripartito tra le app in base al "
++"tempo di processore usato"
++
++msgid "No battery history yet"
++msgstr "Ancora nessuno storico della batteria"
++
++msgid "Battery level chart"
++msgstr "Grafico del livello della batteria"
++
++msgid "< 1 %"
++msgstr "< 1%"
++
++#, c-format
++msgid "%.2f Wh"
++msgstr "%.2f Wh"
++
++msgid "Display and Idle"
++msgstr "Schermo e sistema inattivo"
++
++msgid "Screen Time by App"
++msgstr "Tempo allo schermo per app"
++
++msgid "_Usage"
++msgstr "_Utilizzo"
++
++msgid "_Limits & Breaks"
++msgstr "_Limiti e pause"
++
++msgctxt "screen time"
++msgid "Other"
++msgstr "Altro"
++
++msgid "_Automatic Switch"
++msgstr "Cambio _automatico"
++
++#. Translators: the times of full night, when the dark style is on, e.g. "Dark from 18:11 to 6:04, ..."
++#, c-format
++msgid "Dark from %s to %s, with the background fading at sunset and sunrise"
++msgstr "Scuro dalle %s alle %s, con lo sfondo che sfuma al tramonto e all'alba"
+-- 
+2.56.1
+

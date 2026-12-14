@@ -1,0 +1,108 @@
+From 18095e43072885d3805d549fc40a08d2612e4f49 Mon Sep 17 00:00:00 2001
+From: Matteo Bilotta <me@byloth.dev>
+Date: Tue, 10 Nov 2026 18:17:50 +0100
+Subject: [PATCH 21/32] wifi: brcmfmac: pcie: let Apple's ACPI power the module
+ off across sleep
+
+On Intel Macs the ACPI tables can power the Wi-Fi module off while its
+root port is in D3 and power it back on, restoring the Apple subsystem
+ID, when the port returns to D0 (MacBookPro11,5: RP03._PS3/_PS0 ->
+APPD/APPU, EC bit APWC). They only do it after the driver has called
+the module's PDEN(1) method, and skip it while WWEN(1) says that the
+module must be able to wake the system. macOS calls PDEN(1), so there the BCM43602 loses power in every sleep and
+starts from a fresh firmware download at every wake.
+
+Linux never calls PDEN, the module keeps its power in S3 and the driver
+relies on the firmware's own D3/D0 handling. On the BCM43602 of the
+MacBookPro11,5 (firmware 7.35.177.61) this only works for the firmware
+downloaded right after power-on: once the driver has reset the chip and
+downloaded it again, the firmware takes a data abort while entering D3
+(reading PCIe config 0x24c through the core's indirect registers).
+
+Call PDEN(1) when the device is probed and PDEN(0) when it is removed,
+and tell the platform before each sleep whether wake-on-WLAN is set up
+(WWEN). With the power cut, the interrupt mask reads zero on resume and
+brcmf_pcie_pm_leave_D3() already takes its re-probe path.
+
+Tested on a MacBookPro11,5: the EC's APWC goes to 0 while the port is in
+D3, the module comes back with ID 14e4:43ba / 106b:0152 and the driver
+re-probes in about 0.66 s; six S3 cycles in a row.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ .../broadcom/brcm80211/brcmfmac/pcie.c        | 31 +++++++++++++++++++
+ 1 file changed, 31 insertions(+)
+
+diff --git a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c
+index 1675871..679dc51 100644
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c
+@@ -3,6 +3,7 @@
+  * Copyright (c) 2014 Broadcom Corporation
+  */
+ 
++#include <linux/acpi.h>
+ #include <linux/kernel.h>
+ #include <linux/module.h>
+ #include <linux/firmware.h>
+@@ -2438,6 +2439,28 @@ static const struct brcmf_pcie_drvdata drvdata[] = {
+ 	},
+ };
+ 
++/*
++ * Apple's ACPI tables can cut the power of the Wi-Fi module while its root
++ * port is in D3 (system sleep) and restore it, with the Apple subsystem ID,
++ * when the port comes back. They only do so once the driver has asked for it
++ * with the module's PDEN method, and not while WWEN says that the module has
++ * to wake the system. macOS uses both; the firmware of the BCM43602 does not
++ * survive a sleep with the power left on once it has been downloaded again.
++ */
++static void brcmf_pcie_apple_acpi(struct pci_dev *pdev, char *method, bool on)
++{
++#ifdef CONFIG_ACPI
++	acpi_handle handle = ACPI_HANDLE(&pdev->dev);
++
++	if (pdev->subsystem_vendor != PCI_VENDOR_ID_APPLE || !handle ||
++	    !acpi_has_method(handle, method))
++		return;
++
++	if (ACPI_FAILURE(acpi_execute_simple_method(handle, method, on)))
++		pci_warn(pdev, "ACPI %s(%d) failed\n", method, on);
++#endif
++}
++
+ /* Forward declaration for pci_match_id() call */
+ static const struct pci_device_id brcmf_pcie_devid_table[];
+ 
+@@ -2561,6 +2584,9 @@ brcmf_pcie_probe(struct pci_dev *pdev, const struct pci_device_id *id)
+ 		kfree(fwreq);
+ 		goto fail_brcmf;
+ 	}
++
++	brcmf_pcie_apple_acpi(pdev, "PDEN", true);
++
+ 	return 0;
+ 
+ fail_brcmf:
+@@ -2593,6 +2619,8 @@ brcmf_pcie_remove(struct pci_dev *pdev)
+ 	if (bus == NULL)
+ 		return;
+ 
++	brcmf_pcie_apple_acpi(pdev, "PDEN", false);
++
+ 	devinfo = bus->bus_priv.pcie->devinfo;
+ 	brcmf_pcie_bus_console_read(devinfo, false);
+ 	brcmf_pcie_fwcon_timer(devinfo, false);
+@@ -2663,6 +2691,9 @@ static int brcmf_pcie_pm_enter_D3(struct device *dev)
+ 		brcmf_dbg(PCIE, "No D3 ACK, continuing to power the device off\n");
+ 	}
+ 
++	/* Apple: the module keeps its power only if it has to wake the system */
++	brcmf_pcie_apple_acpi(devinfo->pdev, "WWEN", devinfo->wowl_enabled);
++
+ 	devinfo->state = BRCMFMAC_PCIE_STATE_DOWN;
+ 
+ 	return 0;
+-- 
+2.56.1
+

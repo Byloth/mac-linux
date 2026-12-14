@@ -1,0 +1,1503 @@
+From 27c5b4b2db57fc413364c9d34e2930a1ccfdaa2f Mon Sep 17 00:00:00 2001
+From: Matteo Bilotta <me@byloth.dev>
+Date: Fri, 6 Nov 2026 10:57:01 +0100
+Subject: [PATCH 08/11] wellbeing: show the screen time per app
+
+The Screen Time chart shows the total per day only. Show where that time
+went, per app, as macOS's Screen Time does:
+
+- the bars are split by app: the six apps most used in the shown week in
+  their own colours (blue, green, yellow, red, purple, brown, most used at
+  the bottom), the rest of each day's screen time in grey;
+- a "Screen Time by App" group matches the bar of the day selected in the
+  chart: its coloured apps, longest first, each with a dot of its colour,
+  then always "Other" in grey with a generic icon, the rest of the day's
+  screen time (the other apps, and time not attributed to any app). So the
+  list is also the chart's legend. It is hidden when that day has no screen
+  time.
+
+The chart keeps one height (minimum = natural, no vertical expansion),
+whether the Usage page scrolls or has free space below.
+
+The panel is split into two pages, like Power: "Usage" (the chart and the
+apps) and "Limits & Breaks" (screen limits and break reminders), so the
+statistics do not push the settings far down, and the two kinds of content
+are not mixed.
+
+The data comes from malcontent-timerd, which stores usage periods for
+record type "app" (identifier = application ID); the app-usage Shell
+extension records the focused app while the user is active. It is read
+with Parent.QueryUsageAll() (our malcontent patch: every app used, in one
+call). With stock malcontent, the installed apps are queried one at a
+time: malcontent answers "busy" to a query made while another one has the
+user's file open, so concurrent queries lost apps at random. Loaded when
+screen time recording is on, and every 5 minutes.
+
+CcBarChart gains cc_bar_chart_set_segments() and CcBarChartBar draws the
+segments itself (class "segmented", no CSS background); the statistics
+row gains cc_screen_time_statistics_row_set_app_usage() and
+cc_screen_time_statistics_row_get_app_color().
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ panels/wellbeing/cc-app-screen-time-group.c   | 564 ++++++++++++++++++
+ panels/wellbeing/cc-app-screen-time-group.h   |  11 +
+ panels/wellbeing/cc-bar-chart-bar.c           |  86 +++
+ panels/wellbeing/cc-bar-chart-bar.h           |   2 +
+ panels/wellbeing/cc-bar-chart.c               |  48 ++
+ panels/wellbeing/cc-bar-chart.h               |   1 +
+ .../cc-screen-time-statistics-row.blp         |   5 +
+ .../wellbeing/cc-screen-time-statistics-row.c | 175 ++++++
+ .../wellbeing/cc-screen-time-statistics-row.h |   5 +
+ panels/wellbeing/cc-wellbeing-panel.blp       | 287 +++++----
+ panels/wellbeing/cc-wellbeing-panel.c         |   2 +
+ panels/wellbeing/meson.build                  |   1 +
+ shell/style.css                               |   6 +
+ 13 files changed, 1077 insertions(+), 116 deletions(-)
+ create mode 100644 panels/wellbeing/cc-app-screen-time-group.c
+ create mode 100644 panels/wellbeing/cc-app-screen-time-group.h
+
+diff --git a/panels/wellbeing/cc-app-screen-time-group.c b/panels/wellbeing/cc-app-screen-time-group.c
+new file mode 100644
+index 0000000..5c5bf9d
+--- /dev/null
++++ b/panels/wellbeing/cc-app-screen-time-group.c
+@@ -0,0 +1,564 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Screen time per app (MacBookPro11,5), below the screen time chart: the apps used on the day selected in the
++ * chart, with how long each one was in the foreground. The same data splits the chart's bars by app (the most used
++ * apps of the shown week in their own colours, see cc_screen_time_statistics_row_set_app_usage()), and the list
++ * matches the selected bar: those apps, each with a dot of its colour, then "Other" in grey, always, with the rest
++ * of the day's screen time (the other apps, and time not attributed to an app). So the list is the chart's legend.
++ *
++ * malcontent-timerd stores usage periods per record type and identifier; GNOME Shell records the login session,
++ * and the app-usage@mac-linux Shell extension records the focused app (record type "app", identifier = the
++ * application ID) while the user is active. Our malcontent patch adds Parent.QueryUsageAll(), which returns the
++ * periods of every app used, in one call. Without it (stock malcontent), the installed apps are queried one at a
++ * time: malcontent answers "busy" to a query made while another one has the user's file open.
++ * The data is loaded when screen time recording is on, and again every 5 minutes (the extension sends its periods
++ * every 5 minutes too). The group is hidden when the selected day has no screen time.
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++
++#include "config.h"
++
++#include <gio/gdesktopappinfo.h>
++#include <gio/gio.h>
++#include <glib/gi18n.h>
++#include <string.h>
++#include <time.h>
++#include <unistd.h>
++
++#include "cc-app-screen-time-group.h"
++#include "cc-screen-time-statistics-row.h"
++
++#define TIMER_BUS_NAME "org.freedesktop.MalcontentTimer1"
++#define TIMER_OBJECT_PATH "/org/freedesktop/MalcontentTimer1"
++#define TIMER_PARENT_INTERFACE "org.freedesktop.MalcontentTimer1.Parent"
++#define REFRESH_INTERVAL_S (5 * 60)
++#define MIN_SHOWN_S 60
++#define DOT_SIZE 10
++
++struct _CcAppScreenTimeGroup {
++    AdwPreferencesGroup parent_instance;
++
++    GtkListBox *listbox;
++    CcScreenTimeStatisticsRow *statistics_row; /* (owned) (nullable) */
++
++    GDate selected_date; /* invalid when unset */
++    gboolean enabled;    /* screen time recording on */
++
++    GDBusConnection *system_bus;
++    GCancellable *cancellable;
++    GHashTable *usage;   /* (owned) app ID → GArray of guint64 pairs (start, end), unix time; apps with a desktop file */
++    GHashTable *loading; /* (owned) (nullable) the same, being filled by the one-at-a-time queries */
++    GPtrArray *pending;  /* (owned) (nullable) app IDs still to query one at a time */
++    guint refresh_id;
++};
++
++G_DEFINE_FINAL_TYPE (CcAppScreenTimeGroup, cc_app_screen_time_group, ADW_TYPE_PREFERENCES_GROUP)
++
++typedef enum {
++    PROP_SELECTED_DATE = 1,
++    PROP_ENABLED,
++    PROP_STATISTICS_ROW,
++} CcAppScreenTimeGroupProperty;
++
++static GParamSpec *props[PROP_STATISTICS_ROW + 1];
++
++static GHashTable *
++usage_table_new (void)
++{
++    return g_hash_table_new_full (g_str_hash, g_str_equal, g_free, (GDestroyNotify) g_array_unref);
++}
++
++static GDesktopAppInfo *
++app_info_for_id (const char *app_id)
++{
++    g_autofree char *desktop_id = g_strconcat (app_id, ".desktop", NULL);
++
++    return g_desktop_app_info_new (desktop_id);
++}
++
++static char *
++format_duration (guint64 seconds)
++{
++    unsigned int minutes = (unsigned int) (seconds / 60);
++    unsigned int hours = minutes / 60;
++
++    minutes %= 60;
++
++    /* the same strings as the screen time chart above */
++    if (hours == 0)
++        return g_strdup_printf (_("%um"), minutes);
++    else if (minutes == 0)
++        return g_strdup_printf (_("%uh"), hours);
++    else
++        return g_strdup_printf (_("%uh %um"), hours, minutes);
++}
++
++typedef struct {
++    GAppInfo *info;
++    char *app_id;
++    guint64 seconds;
++} AppTime;
++
++static void
++app_time_clear (AppTime *app_time)
++{
++    g_clear_object (&app_time->info);
++    g_clear_pointer (&app_time->app_id, g_free);
++}
++
++static int
++app_time_compare (gconstpointer a, gconstpointer b)
++{
++    const AppTime *ta = a;
++    const AppTime *tb = b;
++
++    if (ta->seconds != tb->seconds)
++        return ta->seconds < tb->seconds ? 1 : -1;
++    return g_utf8_collate (g_app_info_get_display_name (ta->info), g_app_info_get_display_name (tb->info));
++}
++
++static void
++dot_draw_cb (GtkDrawingArea *area, cairo_t *cr, int width, int height, gpointer user_data)
++{
++    const GdkRGBA *color = g_object_get_data (G_OBJECT (area), "color");
++
++    gdk_cairo_set_source_rgba (cr, color);
++    cairo_arc (cr, width / 2.0, height / 2.0, MIN (width, height) / 2.0, 0, 2 * G_PI);
++    cairo_fill (cr);
++}
++
++/* a row: dot of the colour in the chart, icon, name, time; app_info NULL for "Other" */
++static GtkWidget *
++usage_row_new (GAppInfo *app_info, const GdkRGBA *color, guint64 seconds)
++{
++    GtkWidget *row = adw_action_row_new ();
++    GIcon *icon = app_info != NULL ? g_app_info_get_icon (app_info) : NULL;
++    GtkWidget *image;
++    g_autofree char *text = format_duration (seconds);
++    GtkWidget *label = gtk_label_new (text);
++    GtkWidget *dot = gtk_drawing_area_new ();
++
++    g_object_set_data_full (G_OBJECT (dot), "color", gdk_rgba_copy (color), (GDestroyNotify) gdk_rgba_free);
++    gtk_drawing_area_set_content_width (GTK_DRAWING_AREA (dot), DOT_SIZE);
++    gtk_drawing_area_set_content_height (GTK_DRAWING_AREA (dot), DOT_SIZE);
++    gtk_drawing_area_set_draw_func (GTK_DRAWING_AREA (dot), dot_draw_cb, NULL, NULL);
++    gtk_widget_set_valign (dot, GTK_ALIGN_CENTER);
++    adw_action_row_add_prefix (ADW_ACTION_ROW (row), dot);
++
++    if (app_info != NULL) {
++        image = icon != NULL ? gtk_image_new_from_gicon (icon) : gtk_image_new_from_icon_name ("application-x-executable");
++        gtk_image_set_icon_size (GTK_IMAGE (image), GTK_ICON_SIZE_LARGE);
++        gtk_widget_add_css_class (image, "lowres-icon");
++    } else {
++        /* "Other": a generic symbolic icon, in the space of an app icon (as in Power > Battery Usage) */
++        image = gtk_image_new_from_icon_name ("view-app-grid-symbolic");
++        gtk_image_set_pixel_size (GTK_IMAGE (image), 20);
++        gtk_widget_set_size_request (image, 32, 32);
++    }
++    adw_action_row_add_prefix (ADW_ACTION_ROW (row), image);
++
++    adw_preferences_row_set_use_markup (ADW_PREFERENCES_ROW (row), FALSE);
++    adw_preferences_row_set_title (ADW_PREFERENCES_ROW (row), app_info != NULL ? g_app_info_get_display_name (app_info)
++                                                                                : C_("screen time", "Other"));
++
++    gtk_widget_add_css_class (label, "numeric");
++    adw_action_row_add_suffix (ADW_ACTION_ROW (row), label);
++
++    return row;
++}
++
++static void
++update_list (CcAppScreenTimeGroup *self)
++{
++    g_autoptr(GDateTime) day_start = NULL;
++    g_autoptr(GDateTime) day_end = NULL;
++    g_autoptr(GArray) times = g_array_new (FALSE, FALSE, sizeof (AppTime));
++    GHashTableIter iter;
++    gpointer key, value;
++    guint64 start, end;
++    guint64 apps_seconds = 0, coloured_seconds = 0, total_seconds, other_seconds;
++    double total_minutes;
++    GdkRGBA grey;
++    char date_text[100];
++    GDate today;
++
++    g_array_set_clear_func (times, (GDestroyNotify) app_time_clear);
++    gtk_list_box_remove_all (self->listbox);
++
++    if (!g_date_valid (&self->selected_date)) {
++        gtk_widget_set_visible (GTK_WIDGET (self), FALSE);
++        return;
++    }
++
++    day_start = g_date_time_new_local (g_date_get_year (&self->selected_date), g_date_get_month (&self->selected_date),
++                                       g_date_get_day (&self->selected_date), 0, 0, 0);
++    day_end = g_date_time_add_days (day_start, 1);
++    start = (guint64) g_date_time_to_unix (day_start);
++    end = (guint64) g_date_time_to_unix (day_end);
++
++    /* the same day names as the screen time chart above */
++    g_date_set_time_t (&today, time (NULL));
++    if (g_date_compare (&today, &self->selected_date) == 0)
++        g_strlcpy (date_text, _("Today"), sizeof (date_text));
++    else if (g_date_strftime (date_text, sizeof (date_text), _("%-d %B"), &self->selected_date) == 0)
++        date_text[0] = '\0';
++    adw_preferences_group_set_description (ADW_PREFERENCES_GROUP (self), date_text);
++
++    g_hash_table_iter_init (&iter, self->usage);
++    while (g_hash_table_iter_next (&iter, &key, &value)) {
++        GArray *periods = value;
++        guint64 seconds = 0;
++        AppTime app_time;
++        GdkRGBA color;
++
++        for (guint i = 0; i + 1 < periods->len; i += 2) {
++            guint64 s = MAX (g_array_index (periods, guint64, i), start);
++            guint64 e = MIN (g_array_index (periods, guint64, i + 1), end);
++
++            if (e > s)
++                seconds += e - s;
++        }
++        apps_seconds += seconds;
++        /* only the apps with a colour of their own in the chart; the others are part of "Other" */
++        if (seconds < MIN_SHOWN_S || self->statistics_row == NULL ||
++            !cc_screen_time_statistics_row_get_app_color (self->statistics_row, key, &color))
++            continue;
++
++        app_time.info = G_APP_INFO (app_info_for_id (key));
++        if (app_time.info == NULL)
++            continue;
++        app_time.app_id = g_strdup (key);
++        app_time.seconds = seconds;
++        g_array_append_val (times, app_time);
++    }
++
++    g_array_sort (times, app_time_compare);
++
++    for (guint i = 0; i < times->len; i++) {
++        AppTime *app_time = &g_array_index (times, AppTime, i);
++        GdkRGBA color;
++
++        cc_screen_time_statistics_row_get_app_color (self->statistics_row, app_time->app_id, &color);
++        gtk_list_box_append (self->listbox, usage_row_new (app_time->info, &color, app_time->seconds));
++        coloured_seconds += app_time->seconds;
++    }
++
++    /* "Other", always: the rest of the day's screen time (the grey part of the bar); without the chart's total,
++     * the apps without a colour of their own */
++    total_minutes = self->statistics_row != NULL
++                        ? cc_screen_time_statistics_row_get_screen_time (self->statistics_row, &self->selected_date)
++                        : -1;
++    total_seconds = total_minutes >= 0 ? (guint64) (total_minutes * 60) : apps_seconds;
++    other_seconds = total_seconds > coloured_seconds ? total_seconds - coloured_seconds : 0;
++    gdk_rgba_parse (&grey, "#9a9996");
++    gtk_list_box_append (self->listbox, usage_row_new (NULL, &grey, other_seconds));
++
++    /* no screen time that day: no box */
++    gtk_widget_set_visible (GTK_WIDGET (self), self->enabled && (times->len > 0 || other_seconds >= MIN_SHOWN_S));
++}
++
++/* the data is complete: keep the apps that have a desktop file, hand it to the chart, show the list */
++static void
++usage_loaded (CcAppScreenTimeGroup *self, GHashTable *usage)
++{
++    GHashTableIter iter;
++    gpointer key;
++
++    g_hash_table_iter_init (&iter, usage);
++    while (g_hash_table_iter_next (&iter, &key, NULL)) {
++        g_autoptr(GDesktopAppInfo) info = app_info_for_id (key);
++
++        if (info == NULL)
++            g_hash_table_iter_remove (&iter);
++    }
++
++    g_clear_pointer (&self->usage, g_hash_table_unref);
++    self->usage = g_hash_table_ref (usage);
++
++    if (self->statistics_row != NULL)
++        cc_screen_time_statistics_row_set_app_usage (self->statistics_row, self->usage);
++    update_list (self);
++}
++
++static GArray *
++periods_from_variant (GVariant *spans)
++{
++    GArray *periods = g_array_new (FALSE, FALSE, sizeof (guint64));
++    GVariantIter iter;
++    guint64 s, e;
++
++    g_variant_iter_init (&iter, spans);
++    while (g_variant_iter_next (&iter, "(tt)", &s, &e)) {
++        g_array_append_val (periods, s);
++        g_array_append_val (periods, e);
++    }
++
++    return periods;
++}
++
++/* ---- stock malcontent: one app at a time ---- */
++
++static void query_next_app (CcAppScreenTimeGroup *self);
++
++static void
++query_usage_cb (GObject *source, GAsyncResult *res, gpointer user_data)
++{
++    g_autoptr(GError) error = NULL;
++    g_autoptr(GVariant) reply = g_dbus_connection_call_finish (G_DBUS_CONNECTION (source), res, &error);
++    CcAppScreenTimeGroup *self;
++    g_autofree char *app_id = NULL;
++
++    if (reply == NULL && g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
++        return;
++    self = CC_APP_SCREEN_TIME_GROUP (user_data);
++
++    app_id = g_ptr_array_steal_index (self->pending, self->pending->len - 1);
++    if (reply != NULL) {
++        g_autoptr(GVariant) spans = g_variant_get_child_value (reply, 0);
++
++        if (g_variant_n_children (spans) > 0)
++            g_hash_table_insert (self->loading, g_steal_pointer (&app_id), periods_from_variant (spans));
++    } else {
++        g_debug ("Failed to query the screen time of %s: %s", app_id, error->message);
++    }
++
++    query_next_app (self);
++}
++
++static void
++query_next_app (CcAppScreenTimeGroup *self)
++{
++    if (self->pending->len == 0) {
++        g_autoptr(GHashTable) usage = g_steal_pointer (&self->loading);
++
++        g_clear_pointer (&self->pending, g_ptr_array_unref);
++        usage_loaded (self, usage);
++        return;
++    }
++
++    g_dbus_connection_call (self->system_bus, TIMER_BUS_NAME, TIMER_OBJECT_PATH, TIMER_PARENT_INTERFACE, "QueryUsage",
++                            g_variant_new ("(uss)", (guint32) getuid (), "app",
++                                           (const char *) g_ptr_array_index (self->pending, self->pending->len - 1)),
++                            G_VARIANT_TYPE ("(a(tt))"), G_DBUS_CALL_FLAGS_NONE, -1, self->cancellable,
++                            query_usage_cb, self);
++}
++
++static void
++query_installed_apps (CcAppScreenTimeGroup *self)
++{
++    g_autolist(GAppInfo) apps = g_app_info_get_all ();
++    g_autoptr(GHashTable) seen = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
++
++    g_clear_pointer (&self->pending, g_ptr_array_unref);
++    self->pending = g_ptr_array_new_with_free_func (g_free);
++    g_clear_pointer (&self->loading, g_hash_table_unref);
++    self->loading = usage_table_new ();
++
++    for (GList *l = apps; l != NULL; l = l->next) {
++        const char *desktop_id = g_app_info_get_id (G_APP_INFO (l->data));
++        g_autofree char *app_id = NULL;
++
++        if (desktop_id == NULL || !g_str_has_suffix (desktop_id, ".desktop"))
++            continue;
++        app_id = g_strndup (desktop_id, strlen (desktop_id) - strlen (".desktop"));
++        /* malcontent accepts application IDs only (and so does the extension that records them) */
++        if (!g_application_id_is_valid (app_id) || g_hash_table_contains (seen, app_id))
++            continue;
++        g_hash_table_add (seen, g_strdup (app_id));
++        g_ptr_array_add (self->pending, g_steal_pointer (&app_id));
++    }
++
++    query_next_app (self);
++}
++
++/* ---- patched malcontent: QueryUsageAll ---- */
++
++static void
++query_usage_all_cb (GObject *source, GAsyncResult *res, gpointer user_data)
++{
++    g_autoptr(GError) error = NULL;
++    g_autoptr(GVariant) reply = g_dbus_connection_call_finish (G_DBUS_CONNECTION (source), res, &error);
++    g_autoptr(GHashTable) usage = NULL;
++    g_autoptr(GVariant) all = NULL;
++    CcAppScreenTimeGroup *self;
++    GVariantIter iter;
++    const char *app_id;
++    GVariant *spans;
++
++    if (reply == NULL && g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
++        return;
++    self = CC_APP_SCREEN_TIME_GROUP (user_data);
++
++    if (reply == NULL) {
++        if (g_error_matches (error, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_METHOD))
++            query_installed_apps (self);
++        else
++            g_debug ("Failed to query the screen time per app: %s", error->message);
++        return;
++    }
++
++    usage = usage_table_new ();
++    all = g_variant_get_child_value (reply, 0);
++    g_variant_iter_init (&iter, all);
++    while (g_variant_iter_loop (&iter, "{&s@a(tt)}", &app_id, &spans)) {
++        if (g_variant_n_children (spans) > 0)
++            g_hash_table_insert (usage, g_strdup (app_id), periods_from_variant (spans));
++    }
++
++    usage_loaded (self, usage);
++}
++
++static void
++refresh (CcAppScreenTimeGroup *self)
++{
++    if (self->system_bus == NULL)
++        return;
++
++    g_cancellable_cancel (self->cancellable);
++    g_clear_object (&self->cancellable);
++    self->cancellable = g_cancellable_new ();
++    g_clear_pointer (&self->pending, g_ptr_array_unref);
++    g_clear_pointer (&self->loading, g_hash_table_unref);
++
++    g_dbus_connection_call (self->system_bus, TIMER_BUS_NAME, TIMER_OBJECT_PATH, TIMER_PARENT_INTERFACE,
++                            "QueryUsageAll", g_variant_new ("(us)", (guint32) getuid (), "app"),
++                            G_VARIANT_TYPE ("(a{sa(tt)})"), G_DBUS_CALL_FLAGS_NONE, -1, self->cancellable,
++                            query_usage_all_cb, self);
++}
++
++static gboolean
++refresh_timeout_cb (gpointer user_data)
++{
++    refresh (CC_APP_SCREEN_TIME_GROUP (user_data));
++    return G_SOURCE_CONTINUE;
++}
++
++static void
++set_enabled (CcAppScreenTimeGroup *self, gboolean enabled)
++{
++    self->enabled = enabled;
++    if (enabled && self->refresh_id == 0) {
++        refresh (self);
++        self->refresh_id = g_timeout_add_seconds (REFRESH_INTERVAL_S, refresh_timeout_cb, self);
++    } else if (!enabled) {
++        g_clear_handle_id (&self->refresh_id, g_source_remove);
++    }
++    update_list (self);
++}
++
++static void
++cc_app_screen_time_group_get_property (GObject *object, guint property_id, GValue *value, GParamSpec *pspec)
++{
++    CcAppScreenTimeGroup *self = CC_APP_SCREEN_TIME_GROUP (object);
++
++    switch ((CcAppScreenTimeGroupProperty) property_id) {
++    case PROP_SELECTED_DATE:
++        g_value_set_boxed (value, g_date_valid (&self->selected_date) ? &self->selected_date : NULL);
++        break;
++    case PROP_ENABLED:
++        g_value_set_boolean (value, self->enabled);
++        break;
++    case PROP_STATISTICS_ROW:
++        g_value_set_object (value, self->statistics_row);
++        break;
++    default:
++        G_OBJECT_WARN_INVALID_PROPERTY_ID (object, property_id, pspec);
++        break;
++    }
++}
++
++static void
++cc_app_screen_time_group_set_property (GObject *object, guint property_id, const GValue *value, GParamSpec *pspec)
++{
++    CcAppScreenTimeGroup *self = CC_APP_SCREEN_TIME_GROUP (object);
++
++    switch ((CcAppScreenTimeGroupProperty) property_id) {
++    case PROP_SELECTED_DATE: {
++        const GDate *date = g_value_get_boxed (value);
++
++        if (date != NULL && g_date_valid (date))
++            self->selected_date = *date;
++        else
++            g_date_clear (&self->selected_date, 1);
++        update_list (self);
++        g_object_notify_by_pspec (object, pspec);
++        break;
++    }
++    case PROP_ENABLED:
++        if (self->enabled != g_value_get_boolean (value)) {
++            set_enabled (self, g_value_get_boolean (value));
++            g_object_notify_by_pspec (object, pspec);
++        }
++        break;
++    case PROP_STATISTICS_ROW:
++        g_set_object (&self->statistics_row, g_value_get_object (value));
++        if (self->statistics_row != NULL && g_hash_table_size (self->usage) > 0)
++            cc_screen_time_statistics_row_set_app_usage (self->statistics_row, self->usage);
++        break;
++    default:
++        G_OBJECT_WARN_INVALID_PROPERTY_ID (object, property_id, pspec);
++        break;
++    }
++}
++
++static void
++cc_app_screen_time_group_dispose (GObject *object)
++{
++    CcAppScreenTimeGroup *self = CC_APP_SCREEN_TIME_GROUP (object);
++
++    g_clear_handle_id (&self->refresh_id, g_source_remove);
++    g_cancellable_cancel (self->cancellable);
++    g_clear_object (&self->cancellable);
++    g_clear_object (&self->system_bus);
++    g_clear_object (&self->statistics_row);
++    g_clear_pointer (&self->usage, g_hash_table_unref);
++    g_clear_pointer (&self->loading, g_hash_table_unref);
++    g_clear_pointer (&self->pending, g_ptr_array_unref);
++
++    G_OBJECT_CLASS (cc_app_screen_time_group_parent_class)->dispose (object);
++}
++
++static void
++cc_app_screen_time_group_class_init (CcAppScreenTimeGroupClass *klass)
++{
++    GObjectClass *object_class = G_OBJECT_CLASS (klass);
++
++    object_class->get_property = cc_app_screen_time_group_get_property;
++    object_class->set_property = cc_app_screen_time_group_set_property;
++    object_class->dispose = cc_app_screen_time_group_dispose;
++
++    /* the day to show, bound to the screen time chart's selected day */
++    props[PROP_SELECTED_DATE] = g_param_spec_boxed ("selected-date", NULL, NULL, G_TYPE_DATE,
++                                                    G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
++    /* screen time recording is on; the group shows only then, and only with apps for the day */
++    props[PROP_ENABLED] = g_param_spec_boolean ("enabled", NULL, NULL, FALSE,
++                                                G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS |
++                                                G_PARAM_EXPLICIT_NOTIFY);
++    /* the screen time chart, whose bars this group's data splits by app, and which gives the apps' colours */
++    props[PROP_STATISTICS_ROW] = g_param_spec_object ("statistics-row", NULL, NULL, CC_TYPE_SCREEN_TIME_STATISTICS_ROW,
++                                                      G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
++
++    g_object_class_install_properties (object_class, G_N_ELEMENTS (props), props);
++}
++
++static void
++cc_app_screen_time_group_init (CcAppScreenTimeGroup *self)
++{
++    g_autoptr(GError) error = NULL;
++
++    g_date_clear (&self->selected_date, 1);
++    self->usage = usage_table_new ();
++
++    adw_preferences_group_set_title (ADW_PREFERENCES_GROUP (self), _("Screen Time by App"));
++    gtk_widget_set_visible (GTK_WIDGET (self), FALSE);
++
++    self->listbox = GTK_LIST_BOX (gtk_list_box_new ());
++    gtk_list_box_set_selection_mode (self->listbox, GTK_SELECTION_NONE);
++    gtk_widget_add_css_class (GTK_WIDGET (self->listbox), "boxed-list");
++    adw_preferences_group_add (ADW_PREFERENCES_GROUP (self), GTK_WIDGET (self->listbox));
++
++    self->system_bus = g_bus_get_sync (G_BUS_TYPE_SYSTEM, NULL, &error);
++    if (self->system_bus == NULL)
++        g_warning ("Failed to connect to the system bus: %s", error->message);
++}
+diff --git a/panels/wellbeing/cc-app-screen-time-group.h b/panels/wellbeing/cc-app-screen-time-group.h
+new file mode 100644
+index 0000000..9a20b70
+--- /dev/null
++++ b/panels/wellbeing/cc-app-screen-time-group.h
+@@ -0,0 +1,11 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++#pragma once
++
++#include <adwaita.h>
++
++G_BEGIN_DECLS
++
++#define CC_TYPE_APP_SCREEN_TIME_GROUP (cc_app_screen_time_group_get_type ())
++G_DECLARE_FINAL_TYPE (CcAppScreenTimeGroup, cc_app_screen_time_group, CC, APP_SCREEN_TIME_GROUP, AdwPreferencesGroup)
++
++G_END_DECLS
+diff --git a/panels/wellbeing/cc-bar-chart-bar.c b/panels/wellbeing/cc-bar-chart-bar.c
+index 1debf14..3123c9f 100644
+--- a/panels/wellbeing/cc-bar-chart-bar.c
++++ b/panels/wellbeing/cc-bar-chart-bar.c
+@@ -61,6 +61,11 @@ struct _CcBarChartBar {
+     /* Configured state: */
+     double value;
+     char *accessible_description;
++
++    /* Optional split of the bar into coloured parts (MacBookPro11,5: screen time per app), from the bottom; the
++     * rest of the value is drawn in grey. NULL when the bar is drawn by CSS as a whole. */
++    GArray *segment_values; /* (element-type double) (owned) (nullable) */
++    GArray *segment_colors; /* (element-type GdkRGBA) (owned) (nullable) */
+ };
+ 
+ G_DEFINE_FINAL_TYPE (CcBarChartBar, cc_bar_chart_bar, GTK_TYPE_WIDGET)
+@@ -82,6 +87,7 @@ static void cc_bar_chart_bar_get_property (GObject *object, guint property_id, G
+ static void cc_bar_chart_bar_set_property (GObject *object, guint property_id, const GValue *value, GParamSpec *pspec);
+ static void cc_bar_chart_bar_dispose (GObject *object);
+ static void cc_bar_chart_bar_finalize (GObject *object);
++static void cc_bar_chart_bar_snapshot (GtkWidget *widget, GtkSnapshot *snapshot);
+ static void cc_bar_chart_bar_measure (GtkWidget *widget, GtkOrientation orientation, int for_size, int *minimum,
+                                       int *natural, int *minimum_baseline, int *natural_baseline);
+ 
+@@ -97,6 +103,7 @@ cc_bar_chart_bar_class_init (CcBarChartBarClass *klass)
+     object_class->finalize = cc_bar_chart_bar_finalize;
+ 
+     widget_class->measure = cc_bar_chart_bar_measure;
++    widget_class->snapshot = cc_bar_chart_bar_snapshot;
+ 
+     /**
+      * CcBarChartBar:value:
+@@ -197,6 +204,8 @@ cc_bar_chart_bar_finalize (GObject *object)
+     CcBarChartBar *self = CC_BAR_CHART_BAR (object);
+ 
+     g_free (self->accessible_description);
++    g_clear_pointer (&self->segment_values, g_array_unref);
++    g_clear_pointer (&self->segment_colors, g_array_unref);
+ 
+     G_OBJECT_CLASS (cc_bar_chart_bar_parent_class)->finalize (object);
+ }
+@@ -228,6 +237,83 @@ cc_bar_chart_bar_measure (GtkWidget *widget, GtkOrientation orientation, int for
+  *
+  * Returns: (transfer full): the new #CcBarChartBar
+  */
++/* the same look as the CSS bars (shell/style.css, "bar-chart bar"): rounded top corners, light when not selected */
++static const float SEGMENT_RADIUS = 5.0;
++static const float UNSELECTED_ALPHA = 0.45;
++
++static void
++cc_bar_chart_bar_snapshot (GtkWidget *widget, GtkSnapshot *snapshot)
++{
++    CcBarChartBar *self = CC_BAR_CHART_BAR (widget);
++    float width = gtk_widget_get_width (widget);
++    float height = gtk_widget_get_height (widget);
++    float alpha = (gtk_widget_get_state_flags (widget) & GTK_STATE_FLAG_SELECTED) ? 1.0 : UNSELECTED_ALPHA;
++    GskRoundedRect clip;
++    GdkRGBA other;
++    float y = height;
++
++    if (self->segment_values == NULL || height <= 0 || self->value <= 0)
++        return;
++
++    /* "Other": the part of the value not covered by the segments */
++    gdk_rgba_parse (&other, "#9a9996");
++
++    gsk_rounded_rect_init (&clip, &GRAPHENE_RECT_INIT (0, 0, width, height),
++                           &GRAPHENE_SIZE_INIT (SEGMENT_RADIUS, SEGMENT_RADIUS),
++                           &GRAPHENE_SIZE_INIT (SEGMENT_RADIUS, SEGMENT_RADIUS), &GRAPHENE_SIZE_INIT (0, 0),
++                           &GRAPHENE_SIZE_INIT (0, 0));
++    gtk_snapshot_push_rounded_clip (snapshot, &clip);
++
++    for (guint i = 0; i < self->segment_values->len && y > 0; i++) {
++        double v = g_array_index (self->segment_values, double, i);
++        GdkRGBA color = g_array_index (self->segment_colors, GdkRGBA, i);
++        float h = MIN (y, height * MAX (v, 0) / self->value);
++
++        if (h <= 0)
++            continue;
++        color.alpha *= alpha;
++        gtk_snapshot_append_color (snapshot, &color, &GRAPHENE_RECT_INIT (0, y - h, width, h));
++        y -= h;
++    }
++    if (y > 0) {
++        other.alpha *= alpha;
++        gtk_snapshot_append_color (snapshot, &other, &GRAPHENE_RECT_INIT (0, 0, width, y));
++    }
++
++    gtk_snapshot_pop (snapshot);
++}
++
++/**
++ * cc_bar_chart_bar_set_segments:
++ * @self: a #CcBarChartBar
++ * @values: (array length=n_segments) (nullable): the part of the bar's value of each segment, from the bottom
++ * @colors: (array length=n_segments) (nullable): their colours
++ * @n_segments: number of segments; 0 to draw the bar as a whole again (CSS)
++ *
++ * Split the bar into coloured parts; the rest of its value is drawn in grey.
++ */
++void
++cc_bar_chart_bar_set_segments (CcBarChartBar *self, const double *values, const GdkRGBA *colors, size_t n_segments)
++{
++    g_return_if_fail (CC_IS_BAR_CHART_BAR (self));
++    g_return_if_fail (n_segments == 0 || (values != NULL && colors != NULL));
++
++    g_clear_pointer (&self->segment_values, g_array_unref);
++    g_clear_pointer (&self->segment_colors, g_array_unref);
++
++    if (n_segments > 0) {
++        self->segment_values = g_array_sized_new (FALSE, FALSE, sizeof (double), n_segments);
++        g_array_append_vals (self->segment_values, values, n_segments);
++        self->segment_colors = g_array_sized_new (FALSE, FALSE, sizeof (GdkRGBA), n_segments);
++        g_array_append_vals (self->segment_colors, colors, n_segments);
++        gtk_widget_add_css_class (GTK_WIDGET (self), "segmented");
++    } else {
++        gtk_widget_remove_css_class (GTK_WIDGET (self), "segmented");
++    }
++
++    gtk_widget_queue_draw (GTK_WIDGET (self));
++}
++
+ CcBarChartBar *
+ cc_bar_chart_bar_new (double value, const char *accessible_description)
+ {
+diff --git a/panels/wellbeing/cc-bar-chart-bar.h b/panels/wellbeing/cc-bar-chart-bar.h
+index a7d57fd..670aad7 100644
+--- a/panels/wellbeing/cc-bar-chart-bar.h
++++ b/panels/wellbeing/cc-bar-chart-bar.h
+@@ -38,4 +38,6 @@ void cc_bar_chart_bar_set_value (CcBarChartBar *self, double value);
+ const char *cc_bar_chart_bar_get_accessible_description (CcBarChartBar *self);
+ void cc_bar_chart_bar_set_accessible_description (CcBarChartBar *self, const char *accessible_description);
+ 
++void cc_bar_chart_bar_set_segments (CcBarChartBar *self, const double *values, const GdkRGBA *colors, size_t n_segments);
++
+ G_END_DECLS
+diff --git a/panels/wellbeing/cc-bar-chart.c b/panels/wellbeing/cc-bar-chart.c
+index 681a0ab..1ad0476 100644
+--- a/panels/wellbeing/cc-bar-chart.c
++++ b/panels/wellbeing/cc-bar-chart.c
+@@ -137,6 +137,11 @@ struct _CcBarChart {
+     double *data; /* (nullable) (owned) */
+     size_t n_data;
+ 
++    /* Optional split of each bar (MacBookPro11,5): n_segments values per data item, n_data × n_segments */
++    double *segment_values;  /* (nullable) (owned) */
++    GdkRGBA *segment_colors; /* (nullable) (owned) (array length=n_segments) */
++    size_t n_segments;
++
+     char **discrete_axis_labels;   /* (nullable) (array zero-terminated=1) */
+     size_t n_discrete_axis_labels; /* cached result of g_strv_length(discrete_axis_labels) */
+ 
+@@ -457,6 +462,8 @@ cc_bar_chart_finalize (GObject *object)
+         self->continuous_axis_grid_line_destroy_notify (self->continuous_axis_grid_line_user_data);
+ 
+     g_free (self->data);
++    g_free (self->segment_values);
++    g_free (self->segment_colors);
+ 
+     G_OBJECT_CLASS (cc_bar_chart_parent_class)->finalize (object);
+ }
+@@ -1556,6 +1563,11 @@ cc_bar_chart_set_data (CcBarChart *self, const double *data, size_t n_data)
+     self->data = g_memdup2 (data, n_data * sizeof (*data));
+     self->n_data = n_data;
+ 
++    /* the split of the bars belongs to the old data */
++    g_clear_pointer (&self->segment_values, g_free);
++    g_clear_pointer (&self->segment_colors, g_free);
++    self->n_segments = 0;
++
+     /* Clear the cached bars, and also the grid lines and labels which are calculated based on the data. */
+     g_clear_pointer (&self->cached_groups, g_ptr_array_unref);
+     g_clear_pointer (&self->cached_continuous_axis_grid_line_values, g_array_unref);
+@@ -1599,6 +1611,42 @@ cc_bar_chart_set_data (CcBarChart *self, const double *data, size_t n_data)
+     g_signal_emit (self, signals[SIGNAL_DATA_CHANGED], 0);
+ }
+ 
++/**
++ * cc_bar_chart_set_segments:
++ * @self: a #CcBarChart
++ * @values: (array) (nullable): for each data item in order, @n_segments values: the parts of its bar
++ * @colors: (array length=n_segments) (nullable): the colour of each part
++ * @n_segments: number of parts per bar; 0 to draw whole bars again
++ *
++ * Split each bar into coloured parts, from the bottom; the rest of each bar's value is drawn in grey. @values has
++ * n_data × @n_segments items for the data set with cc_bar_chart_set_data(); setting new data clears the split.
++ */
++void
++cc_bar_chart_set_segments (CcBarChart *self, const double *values, const GdkRGBA *colors, size_t n_segments)
++{
++    g_return_if_fail (CC_IS_BAR_CHART (self));
++    g_return_if_fail (n_segments == 0 || (values != NULL && colors != NULL));
++
++    g_clear_pointer (&self->segment_values, g_free);
++    g_clear_pointer (&self->segment_colors, g_free);
++    self->n_segments = 0;
++    if (n_segments > 0 && self->n_data > 0) {
++        self->segment_values = g_memdup2 (values, self->n_data * n_segments * sizeof (double));
++        self->segment_colors = g_memdup2 (colors, n_segments * sizeof (GdkRGBA));
++        self->n_segments = n_segments;
++    }
++
++    for (size_t i = 0; self->cached_groups != NULL && i < self->cached_groups->len; i++) {
++        size_t n_bars = 0;
++        CcBarChartBar *const *bars = cc_bar_chart_group_get_bars (self->cached_groups->pdata[i], &n_bars);
++
++        for (size_t j = 0; j < n_bars; j++)
++            cc_bar_chart_bar_set_segments (bars[j],
++                                           self->n_segments > 0 ? self->segment_values + i * self->n_segments : NULL,
++                                           self->segment_colors, self->n_segments);
++    }
++}
++
+ /**
+  * cc_bar_chart_get_overlay_line_value:
+  * @self: a #CcBarChart
+diff --git a/panels/wellbeing/cc-bar-chart.h b/panels/wellbeing/cc-bar-chart.h
+index def6dac..37f95ac 100644
+--- a/panels/wellbeing/cc-bar-chart.h
++++ b/panels/wellbeing/cc-bar-chart.h
+@@ -91,6 +91,7 @@ void cc_bar_chart_set_continuous_axis_grid_line_callback (CcBarChart *self, CcBa
+ 
+ const double *cc_bar_chart_get_data (CcBarChart *self, size_t *out_n_data);
+ void cc_bar_chart_set_data (CcBarChart *self, const double *data, size_t n_data);
++void cc_bar_chart_set_segments (CcBarChart *self, const double *values, const GdkRGBA *colors, size_t n_segments);
+ 
+ double cc_bar_chart_get_overlay_line_value (CcBarChart *self);
+ void cc_bar_chart_set_overlay_line_value (CcBarChart *self, double value);
+diff --git a/panels/wellbeing/cc-screen-time-statistics-row.blp b/panels/wellbeing/cc-screen-time-statistics-row.blp
+index 9969d89..a3719fe 100644
+--- a/panels/wellbeing/cc-screen-time-statistics-row.blp
++++ b/panels/wellbeing/cc-screen-time-statistics-row.blp
+@@ -17,6 +17,10 @@ template $CcScreenTimeStatisticsRow: Adw.PreferencesRow {
+   Box {
+     Stack data_stack {
+       hexpand: true;
++      /* MacBookPro11,5: the Usage tab may have free space below (the settings are on another tab): the chart must
++         keep one height, whether the page scrolls (children get their minimum height) or not (natural height, plus
++         any expansion), so no expansion, and the chart's minimum height = its natural height (bar_chart) */
++      vexpand: false;
+ 
+       StackPage {
+         name: "no-data";
+@@ -199,6 +203,7 @@ template $CcScreenTimeStatisticsRow: Adw.PreferencesRow {
+           }
+ 
+           $CcBarChart bar_chart {
++            height-request: 320;
+             notify::selected-index => $bar_chart_notify_selected_index_cb();
+           }
+ 
+diff --git a/panels/wellbeing/cc-screen-time-statistics-row.c b/panels/wellbeing/cc-screen-time-statistics-row.c
+index a2070d1..036917a 100644
+--- a/panels/wellbeing/cc-screen-time-statistics-row.c
++++ b/panels/wellbeing/cc-screen-time-statistics-row.c
+@@ -90,6 +90,10 @@ struct _CcScreenTimeStatisticsRow {
+ 
+     GDate selected_date; /* invalid when unset */
+     unsigned int daily_limit_minutes;
++
++    /* MacBookPro11,5: screen time per app (cc-app-screen-time-group.c), to split the bars by app */
++    GHashTable *app_usage; /* (nullable) (owned) app ID → GArray<guint64> of start, end pairs (unix time) */
++    GPtrArray *app_top;    /* (owned) (element-type utf8) the apps with a colour in the shown week, by rank */
+ };
+ 
+ G_DEFINE_FINAL_TYPE (CcScreenTimeStatisticsRow, cc_screen_time_statistics_row, ADW_TYPE_PREFERENCES_ROW)
+@@ -203,6 +207,8 @@ cc_screen_time_statistics_row_init (CcScreenTimeStatisticsRow *self)
+ 
+     gtk_widget_init_template (GTK_WIDGET (self));
+ 
++    self->app_top = g_ptr_array_new_with_free_func (g_free);
++
+     /* Bar chart weekday labels. These need to take into account the user’s
+      * preferred starting day of the week. */
+     const char * const weekdays[] = {
+@@ -298,6 +304,8 @@ cc_screen_time_statistics_row_finalize (GObject *object)
+     CcScreenTimeStatisticsRow *self = CC_SCREEN_TIME_STATISTICS_ROW (object);
+ 
+     g_clear_pointer (&self->model.screen_time_per_day, g_free);
++    g_clear_pointer (&self->app_usage, g_hash_table_unref);
++    g_clear_pointer (&self->app_top, g_ptr_array_unref);
+ 
+     /* Should have been freed on unmap */
+     g_assert (self->update_timeout_source == NULL);
+@@ -838,6 +846,107 @@ update_model (CcScreenTimeStatisticsRow *self)
+     self->model.screen_time_per_day = g_steal_pointer (&new_model_screen_time_per_day);
+ }
+ 
++/* MacBookPro11,5: colours of the apps splitting the bars, by rank in the shown week (most used first, at the
++ * bottom of the bars); the rest of each day's screen time is grey ("other", cc-bar-chart-bar.c) */
++static const char *const APP_COLORS[] = {
++    "#3584e4", /* blue */
++    "#33d17a", /* green */
++    "#f6d32d", /* yellow */
++    "#e01b24", /* red */
++    "#9141ac", /* purple */
++    "#986a44", /* brown */
++};
++#define MIN_APP_WEEK_SECS 60
++
++static guint64
++app_seconds_between (GArray *periods, guint64 start, guint64 end)
++{
++    guint64 secs = 0;
++
++    for (guint i = 0; i + 1 < periods->len; i += 2) {
++        guint64 s = MAX (g_array_index (periods, guint64, i), start);
++        guint64 e = MIN (g_array_index (periods, guint64, i + 1), end);
++
++        if (e > s)
++            secs += e - s;
++    }
++
++    return secs;
++}
++
++typedef struct {
++    const char *app_id;
++    GArray *periods;
++    guint64 secs;
++} AppWeek;
++
++static int
++app_week_compare (gconstpointer a, gconstpointer b)
++{
++    const AppWeek *wa = a, *wb = b;
++
++    if (wa->secs != wb->secs)
++        return wa->secs < wb->secs ? 1 : -1;
++    return g_strcmp0 (wa->app_id, wb->app_id);
++}
++
++static void
++update_app_segments (CcScreenTimeStatisticsRow *self, const GDate *first_day_of_week)
++{
++    g_autoptr(GArray) week = g_array_new (FALSE, FALSE, sizeof (AppWeek));
++    g_autofree double *values = NULL;
++    GdkRGBA colors[G_N_ELEMENTS (APP_COLORS)];
++    guint64 day_start[8];
++    GHashTableIter iter;
++    gpointer key, value;
++    size_t n;
++
++    g_ptr_array_set_size (self->app_top, 0);
++
++    if (self->app_usage == NULL) {
++        cc_bar_chart_set_segments (self->bar_chart, NULL, NULL, 0);
++        return;
++    }
++
++    for (int d = 0; d < 8; d++) {
++        GDate day = *first_day_of_week;
++        g_autoptr(GDateTime) midnight = NULL;
++
++        g_date_add_days (&day, d);
++        midnight = g_date_time_new_local (g_date_get_year (&day), g_date_get_month (&day), g_date_get_day (&day), 0,
++                                          0, 0);
++        day_start[d] = (guint64) g_date_time_to_unix (midnight);
++    }
++
++    g_hash_table_iter_init (&iter, self->app_usage);
++    while (g_hash_table_iter_next (&iter, &key, &value)) {
++        AppWeek app_week = { key, value, app_seconds_between (value, day_start[0], day_start[7]) };
++
++        if (app_week.secs >= MIN_APP_WEEK_SECS)
++            g_array_append_val (week, app_week);
++    }
++    g_array_sort (week, app_week_compare);
++
++    n = MIN (week->len, G_N_ELEMENTS (APP_COLORS));
++    if (n == 0) {
++        cc_bar_chart_set_segments (self->bar_chart, NULL, NULL, 0);
++        return;
++    }
++
++    /* minutes, like the chart's data */
++    values = g_new0 (double, 7 * n);
++    for (size_t k = 0; k < n; k++) {
++        AppWeek *app_week = &g_array_index (week, AppWeek, k);
++
++        g_ptr_array_add (self->app_top, g_strdup (app_week->app_id));
++        gdk_rgba_parse (&colors[k], APP_COLORS[k]);
++        for (int d = 0; d < 7; d++)
++            values[d * n + k] = app_seconds_between (app_week->periods, day_start[d], day_start[d + 1]) / 60.0;
++    }
++
++    cc_bar_chart_set_segments (self->bar_chart, values, colors, n);
++}
++
+ static void
+ update_ui_for_model_or_selected_date (CcScreenTimeStatisticsRow *self)
+ {
+@@ -892,6 +1001,7 @@ update_ui_for_model_or_selected_date (CcScreenTimeStatisticsRow *self)
+                             : NAN;
+ 
+     cc_bar_chart_set_data (self->bar_chart, data_slice, 7);
++    update_app_segments (self, &first_day_of_selected_week);
+ 
+     /* Update UI */
+     cc_bar_chart_set_selected_index (self->bar_chart, TRUE,
+@@ -1300,3 +1410,68 @@ cc_screen_time_statistics_row_set_daily_limit (CcScreenTimeStatisticsRow *self,
+ 
+     g_object_notify_by_pspec (G_OBJECT (self), props[PROP_DAILY_LIMIT]);
+ }
++
++/**
++ * cc_screen_time_statistics_row_set_app_usage:
++ * @self: a #CcScreenTimeStatisticsRow
++ * @app_usage: (nullable) (transfer none): app ID → GArray<guint64> of start, end pairs (unix time), or %NULL
++ *
++ * Screen time per app (MacBookPro11,5): splits each bar of the chart into the apps most used in the shown week,
++ * each in its own colour, with the rest in grey. Only apps that should be shown belong in @app_usage.
++ */
++void
++cc_screen_time_statistics_row_set_app_usage (CcScreenTimeStatisticsRow *self, GHashTable *app_usage)
++{
++    g_return_if_fail (CC_IS_SCREEN_TIME_STATISTICS_ROW (self));
++
++    g_clear_pointer (&self->app_usage, g_hash_table_unref);
++    if (app_usage != NULL)
++        self->app_usage = g_hash_table_ref (app_usage);
++
++    update_ui_for_model_or_selected_date (self);
++}
++
++/**
++ * cc_screen_time_statistics_row_get_app_color:
++ * @self: a #CcScreenTimeStatisticsRow
++ * @app_id: an app ID
++ * @out_color: (out): return location for the app's colour in the chart
++ *
++ * Returns: %TRUE if the app has a colour of its own in the shown week, %FALSE if it is part of the grey rest
++ *   (@out_color is then that grey)
++ */
++gboolean
++cc_screen_time_statistics_row_get_app_color (CcScreenTimeStatisticsRow *self, const char *app_id, GdkRGBA *out_color)
++{
++    g_return_val_if_fail (CC_IS_SCREEN_TIME_STATISTICS_ROW (self), FALSE);
++    g_return_val_if_fail (out_color != NULL, FALSE);
++
++    for (guint i = 0; i < self->app_top->len; i++) {
++        if (g_strcmp0 (g_ptr_array_index (self->app_top, i), app_id) == 0) {
++            gdk_rgba_parse (out_color, APP_COLORS[i]);
++            return TRUE;
++        }
++    }
++
++    gdk_rgba_parse (out_color, "#9a9996");
++    return FALSE;
++}
++
++/**
++ * cc_screen_time_statistics_row_get_screen_time:
++ * @self: a #CcScreenTimeStatisticsRow
++ * @date: a day
++ *
++ * Returns: the screen time of @date in minutes, the height of its bar, or a negative value if unknown
++ */
++double
++cc_screen_time_statistics_row_get_screen_time (CcScreenTimeStatisticsRow *self, const GDate *date)
++{
++    g_return_val_if_fail (CC_IS_SCREEN_TIME_STATISTICS_ROW (self), -1);
++    g_return_val_if_fail (date != NULL, -1);
++
++    if (self->model.n_days == 0 || !g_date_valid (&self->model.start_date) || !is_day_in_model (self, date))
++        return -1;
++
++    return get_screen_time_for_day (self, date);
++}
+diff --git a/panels/wellbeing/cc-screen-time-statistics-row.h b/panels/wellbeing/cc-screen-time-statistics-row.h
+index 1b5409b..e730522 100644
+--- a/panels/wellbeing/cc-screen-time-statistics-row.h
++++ b/panels/wellbeing/cc-screen-time-statistics-row.h
+@@ -43,4 +43,9 @@ void cc_screen_time_statistics_row_set_selected_date (CcScreenTimeStatisticsRow
+ unsigned int cc_screen_time_statistics_row_get_daily_limit (CcScreenTimeStatisticsRow *self);
+ void cc_screen_time_statistics_row_set_daily_limit (CcScreenTimeStatisticsRow *self, unsigned int daily_limit_minutes);
+ 
++void cc_screen_time_statistics_row_set_app_usage (CcScreenTimeStatisticsRow *self, GHashTable *app_usage);
++double cc_screen_time_statistics_row_get_screen_time (CcScreenTimeStatisticsRow *self, const GDate *date);
++gboolean cc_screen_time_statistics_row_get_app_color (CcScreenTimeStatisticsRow *self, const char *app_id,
++                                                      GdkRGBA *out_color);
++
+ G_END_DECLS
+diff --git a/panels/wellbeing/cc-wellbeing-panel.blp b/panels/wellbeing/cc-wellbeing-panel.blp
+index 2026641..52682f6 100644
+--- a/panels/wellbeing/cc-wellbeing-panel.blp
++++ b/panels/wellbeing/cc-wellbeing-panel.blp
+@@ -6,146 +6,201 @@ using Gtk 4.0;
+ using Adw 1;
+ 
+ template $CcWellbeingPanel: $CcPanel {
+-  child: Adw.ToolbarView {
+-    [top]
+-    Adw.HeaderBar {}
++  /* MacBookPro11,5: two pages, like Power: the usage statistics, and the limits and reminders that act on them */
++  child: Adw.BreakpointBin {
++    width-request: 300;
++    height-request: 200;
+ 
+-    content: Gtk.Box {
+-      orientation: vertical;
++    Adw.Breakpoint {
++      condition ("max-width: 450sp")
+ 
+-      Adw.Banner parental_controls_banner {
+-        title: _("Some settings are being managed by the Parental Controls app");
+-        button-label: _("Open _Parental Controls");
++      setters {
++        header_bar.title-widget: null;
++        view_switcher_bar.reveal: true;
++      }
++    }
++
++    child: Adw.ToolbarView {
++      [top]
++      Adw.HeaderBar header_bar {
++        title-widget: Adw.ViewSwitcher {
++          stack: stack;
++          policy: wide;
++        };
+       }
+ 
+-      Adw.PreferencesPage {
+-        Adw.PreferencesGroup {
+-          title: _("Screen Time");
+-
+-          [header-suffix]
+-          MenuButton screen_time_statistics_info_button {
+-            tooltip-text: _("More Information");
+-            icon-name: "view-more-symbolic";
+-
+-            styles [
+-              "flat",
+-            ]
+-
+-            popover: Popover screen_time_statistics_disable_popover {
+-              position: bottom;
+-              show => $screen_time_statistics_disable_popover_show_cb(template);
+-
+-              Box {
+-                margin-top: 12;
+-                margin-bottom: 12;
+-                margin-start: 12;
+-                margin-end: 12;
+-                orientation: vertical;
+-                spacing: 12;
+-
+-                Label screen_time_statistics_disable_description {
+-                  label: _("Disabling screen time recording stops screen time data from being saved. This data is never shared outside this device.");
+-                  justify: center;
+-                  max-width-chars: 35;
+-                  wrap: true;
+-                }
++      [bottom]
++      Adw.ViewSwitcherBar view_switcher_bar {
++        stack: stack;
++      }
+ 
+-                Button {
+-                  halign: center;
+-                  label: _("_Disable Screen Time");
+-                  use-underline: true;
+-                  clicked => $disable_screen_time_recording_button_clicked_cb();
++      content: Gtk.Box {
++        orientation: vertical;
++
++        Adw.Banner parental_controls_banner {
++          title: _("Some settings are being managed by the Parental Controls app");
++          button-label: _("Open _Parental Controls");
++        }
++
++        Adw.ViewStack stack {
++          vexpand: true;
++
++          Adw.ViewStackPage {
++            name: "usage";
++            title: _("_Usage");
++            use-underline: true;
++            icon-name: "org.gnome.Settings-screen-time-symbolic";
++
++            child: Adw.PreferencesPage {
++              Adw.PreferencesGroup {
++                title: _("Screen Time");
++
++                [header-suffix]
++                MenuButton screen_time_statistics_info_button {
++                  tooltip-text: _("More Information");
++                  icon-name: "view-more-symbolic";
+ 
+                   styles [
+-                    "destructive-action",
++                    "flat",
+                   ]
++
++                  popover: Popover screen_time_statistics_disable_popover {
++                    position: bottom;
++                    show => $screen_time_statistics_disable_popover_show_cb(template);
++
++                    Box {
++                      margin-top: 12;
++                      margin-bottom: 12;
++                      margin-start: 12;
++                      margin-end: 12;
++                      orientation: vertical;
++                      spacing: 12;
++
++                      Label screen_time_statistics_disable_description {
++                        label: _(
++                          "Disabling screen time recording stops screen time data from being saved. This data is never shared outside this device."
++                        );
++                        justify: center;
++                        max-width-chars: 35;
++                        wrap: true;
++                      }
++
++                      Button {
++                        halign: center;
++                        label: _("_Disable Screen Time");
++                        use-underline: true;
++                        clicked => $disable_screen_time_recording_button_clicked_cb();
++
++                        styles [
++                          "destructive-action",
++                        ]
++                      }
++                    }
++                  };
++                }
++
++                $CcScreenTimeStatisticsRow screen_time_statistics_row {
++                  daily-limit: bind daily_time_limit_row.duration;
++                }
++
++                Adw.PreferencesRow screen_time_statistics_disabled_row {
++                  activatable: false;
++                  focusable: false;
++
++                  Adw.StatusPage {
++                    /* Ensure the box is tall enough to make the AdwStatusPage not scroll */
++                    height-request: 300;
++                    vexpand: true;
++                    title: _("Screen Time Recording Disabled");
++                    icon-name: "org.gnome.Settings-screen-time-symbolic";
++                    description: _("Enable recording to view screen usage history");
++
++                    child: Button {
++                      halign: center;
++                      label: _("E_nable");
++                      use-underline: true;
++                      clicked => $enable_screen_time_recording_button_clicked_cb();
++
++                      styles [
++                        "pill",
++                      ]
++                    };
++
++                    styles [
++                      "compact",
++                    ]
++                  }
+                 }
+               }
+-            };
+-          }
+ 
+-          $CcScreenTimeStatisticsRow screen_time_statistics_row {
+-            daily-limit: bind daily_time_limit_row.duration;
++              /* MacBookPro11,5: screen time per app on the day selected in the chart (recorded by app-usage); it also
++           splits the chart's bars by app */
++              $CcAppScreenTimeGroup {
++                statistics-row: screen_time_statistics_row;
++                selected-date: bind screen_time_statistics_row.selected-date;
++                enabled: bind screen_time_statistics_row.visible;
++              }
++            };
+           }
+ 
+-          Adw.PreferencesRow screen_time_statistics_disabled_row {
+-            activatable: false;
+-            focusable: false;
+-
+-            Adw.StatusPage {
+-              /* Ensure the box is tall enough to make the AdwStatusPage not scroll */
+-              height-request: 300;
+-              vexpand: true;
+-              title: _("Screen Time Recording Disabled");
+-              icon-name: "org.gnome.Settings-screen-time-symbolic";
+-              description: _("Enable recording to view screen usage history");
+-
+-              child: Button {
+-                halign: center;
+-                label: _("E_nable");
+-                use-underline: true;
+-                clicked => $enable_screen_time_recording_button_clicked_cb();
+-
+-                styles [
+-                  "pill",
+-                ]
+-              };
+-
+-              styles [
+-                "compact",
+-              ]
+-            }
+-          }
+-        }
++          Adw.ViewStackPage {
++            name: "limits";
++            title: _("_Limits & Breaks");
++            use-underline: true;
++            icon-name: "alarm-symbolic";
+ 
+-        Adw.PreferencesGroup {
+-          title: _("Screen Limits");
++            child: Adw.PreferencesPage {
++              Adw.PreferencesGroup {
++                title: _("Screen Limits");
+ 
+-          Adw.SwitchRow screen_time_limit_row {
+-            title: _("_Screen Time Limit");
+-            use-underline: true;
+-          }
++                Adw.SwitchRow screen_time_limit_row {
++                  title: _("_Screen Time Limit");
++                  use-underline: true;
++                }
+ 
+-          $CcDurationRow daily_time_limit_row {
+-            minimum: 1;
+-            title: _("Daily _Limit");
+-            use-underline: true;
+-          }
++                $CcDurationRow daily_time_limit_row {
++                  minimum: 1;
++                  title: _("Daily _Limit");
++                  use-underline: true;
++                }
+ 
+-          Adw.SwitchRow grayscale_row {
+-            title: _("_Grayscale");
+-            subtitle: _("Black and white screen for screen limits");
+-            use-underline: true;
+-          }
+-        }
++                Adw.SwitchRow grayscale_row {
++                  title: _("_Grayscale");
++                  subtitle: _("Black and white screen for screen limits");
++                  use-underline: true;
++                }
++              }
+ 
+-        Adw.PreferencesGroup {
+-          title: _("Break Reminders");
++              Adw.PreferencesGroup {
++                title: _("Break Reminders");
+ 
+-          Adw.SwitchRow eyesight_breaks_row {
+-            title: _("_Eyesight Reminders");
+-            subtitle: _("Reminders to look away from the screen");
+-            use-underline: true;
+-          }
++                Adw.SwitchRow eyesight_breaks_row {
++                  title: _("_Eyesight Reminders");
++                  subtitle: _("Reminders to look away from the screen");
++                  use-underline: true;
++                }
+ 
+-          Adw.SwitchRow movement_breaks_row {
+-            title: _("_Movement Reminders");
+-            subtitle: _("Reminders to move around");
+-            use-underline: true;
+-          }
++                Adw.SwitchRow movement_breaks_row {
++                  title: _("_Movement Reminders");
++                  subtitle: _("Reminders to move around");
++                  use-underline: true;
++                }
+ 
+-          $CcBreakScheduleRow movement_break_schedule_row {
+-            title: _("Movement _Break Schedule");
+-            use-underline: true;
+-          }
++                $CcBreakScheduleRow movement_break_schedule_row {
++                  title: _("Movement _Break Schedule");
++                  use-underline: true;
++                }
+ 
+-          Adw.SwitchRow sounds_row {
+-            title: _("S_ounds");
+-            subtitle: _("Play a sound when a break ends");
+-            use-underline: true;
++                Adw.SwitchRow sounds_row {
++                  title: _("S_ounds");
++                  subtitle: _("Play a sound when a break ends");
++                  use-underline: true;
++                }
++              }
++            };
+           }
+         }
+-      }
++      };
+     };
+   };
+ }
+diff --git a/panels/wellbeing/cc-wellbeing-panel.c b/panels/wellbeing/cc-wellbeing-panel.c
+index 2fdb27a..f10e03d 100644
+--- a/panels/wellbeing/cc-wellbeing-panel.c
++++ b/panels/wellbeing/cc-wellbeing-panel.c
+@@ -34,6 +34,7 @@
+ 
+ #include "cc-break-schedule-row.h"
+ #include "cc-duration-row.h"
++#include "cc-app-screen-time-group.h"
+ #include "cc-screen-time-statistics-row.h"
+ #include "cc-wellbeing-panel.h"
+ #include "cc-wellbeing-resources.h"
+@@ -730,6 +731,7 @@ cc_wellbeing_panel_class_init (CcWellbeingPanelClass *klass)
+     gtk_widget_class_bind_template_callback (widget_class, disable_screen_time_recording_button_clicked_cb);
+     gtk_widget_class_bind_template_callback (widget_class, screen_time_statistics_disable_popover_show_cb);
+ 
++    g_type_ensure (CC_TYPE_APP_SCREEN_TIME_GROUP);
+     g_type_ensure (CC_TYPE_BREAK_SCHEDULE_ROW);
+     g_type_ensure (CC_TYPE_DURATION_ROW);
+     g_type_ensure (CC_TYPE_SCREEN_TIME_STATISTICS_ROW);
+diff --git a/panels/wellbeing/meson.build b/panels/wellbeing/meson.build
+index 518ba1c..e32e622 100644
+--- a/panels/wellbeing/meson.build
++++ b/panels/wellbeing/meson.build
+@@ -34,6 +34,7 @@ blueprints = custom_target(
+ )
+ 
+ sources = files(
++  'cc-app-screen-time-group.c',
+   'cc-bar-chart.c',
+   'cc-bar-chart-bar.c',
+   'cc-bar-chart-group.c',
+diff --git a/shell/style.css b/shell/style.css
+index 3cbcbd4..3ebf376 100644
+--- a/shell/style.css
++++ b/shell/style.css
+@@ -830,6 +830,12 @@ bar-chart bar:selected {
+   transition: background 400ms cubic-bezier(0.25, 0.46, 0.45, 0.94);
+ }
+ 
++/* MacBookPro11,5: bars split per app draw their own colours (cc-bar-chart-bar.c) */
++bar-chart bar.segmented,
++bar-chart bar.segmented:selected {
++  background-color: transparent;
++}
++
+ bar-chart bar-group:focus-within {
+   transition-property: outline-style, outline-width, outline-offset, outline-color;
+   transition-duration: 300ms;
+-- 
+2.56.1
+

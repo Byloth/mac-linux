@@ -1,0 +1,114 @@
+From be5ef3c1761a21484f708b83a1e01bb31c688e41 Mon Sep 17 00:00:00 2001
+From: Matteo Bilotta <me@byloth.dev>
+Date: Wed, 11 Nov 2026 15:05:59 +0100
+Subject: [PATCH 24/32] drm/amd/display: do not power-sequence an eDP panel
+ that is muxed to another GPU
+
+On Apple gmux machines the internal panel, with its AUX channel, is muxed
+to one GPU at a time. When it is on the integrated GPU, every detection of
+the discrete GPU's eDP link still powers the panel up through its own
+sequencer and reads the sink capabilities:
+
+  link_detect_connection_type()
+    dce110_edp_power_control(true)    msleep(500): LCDVDD off time
+  dc_link_detect()
+    detect_edp_sink_caps()            16 DPCD accesses, ~23 ms each, all
+                                      timing out
+
+On a MacBookPro11,5 (function_graph trace of a runtime resume) that is
+518 ms + 421 ms out of the 940 ms of dm_resume(), in a resume of 2.29 s;
+the other four connectors take 2 us each. The same time is spent at boot,
+where the display manager waits for the GPU to be ready, and at every
+wake-up of the discrete GPU.
+
+With dc_config.edp_detect_requires_aux, ask the panel first: one read of
+DP_DPCD_REV. If nothing answers, report no connection without touching the
+power sequencer. The shortcut is only taken when nothing says that the
+panel is ours: there is no sink from an earlier detection, and the panel is
+not powered through this GPU's sequencer (as the firmware leaves it when it
+boots on this GPU). Otherwise the detection runs as before.
+
+detect_edp_presence() no longer decides for these machines: the panel may
+be muxed to this GPU later, so the link keeps being detected (dm_resume()
+skips links without edp_sink_present), and nothing touches the hardware
+there before init_hw().
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/amd/display/dc/core/dc.c      |  8 +++++
+ .../drm/amd/display/dc/link/link_detection.c  | 33 +++++++++++++++++++
+ 2 files changed, 41 insertions(+)
+
+diff --git a/drivers/gpu/drm/amd/display/dc/core/dc.c b/drivers/gpu/drm/amd/display/dc/core/dc.c
+index 95110dd..aff7652 100644
+--- a/drivers/gpu/drm/amd/display/dc/core/dc.c
++++ b/drivers/gpu/drm/amd/display/dc/core/dc.c
+@@ -1633,6 +1633,14 @@ static void detect_edp_presence(struct dc *dc)
+ 		edp_link = edp_links[i];
+ 		if (dc->config.edp_not_connected) {
+ 			edp_link->edp_sink_present = false;
++		} else if (dc->config.edp_detect_requires_aux) {
++			/*
++			 * The panel may be muxed to another GPU now and to
++			 * this one later: keep detecting it, the detection
++			 * finds out by itself (and quickly) where it is.
++			 * No hardware access before init_hw().
++			 */
++			edp_link->edp_sink_present = true;
+ 		} else {
+ 			dc_link_detect_connection_type(edp_link, &type);
+ 			edp_link->edp_sink_present = (type != dc_connection_none);
+diff --git a/drivers/gpu/drm/amd/display/dc/link/link_detection.c b/drivers/gpu/drm/amd/display/dc/link/link_detection.c
+index c5028cc..aa8f924 100644
+--- a/drivers/gpu/drm/amd/display/dc/link/link_detection.c
++++ b/drivers/gpu/drm/amd/display/dc/link/link_detection.c
+@@ -1584,6 +1584,34 @@ static bool link_detect_connection_type_analog(struct dc_link *link, enum dc_con
+  * Does not detect downstream devices, such as MST sinks
+  * or display connected through active dongles
+  */
++/*
++ * dc_config.edp_detect_requires_aux (Apple gmux): is the panel muxed to the
++ * other GPU right now? Then its AUX channel does not answer us, and powering
++ * it up through our sequencer (500 ms of LCDVDD off time first) and reading
++ * its capabilities (some sixteen DPCD accesses that all time out) costs
++ * almost a second at every detection, i.e. at boot and at every runtime
++ * resume, for a panel that is not ours.
++ *
++ * One DPCD read tells. It is only trusted when nothing says that the panel is
++ * ours: no sink from an earlier detection, and the panel not powered through
++ * our sequencer (as the firmware leaves it when it boots on this GPU). In
++ * every other case the normal detection runs.
++ */
++static bool edp_muxed_to_other_gpu(struct dc_link *link)
++{
++	struct panel_cntl *panel_cntl = link->panel_cntl;
++	uint8_t dpcd_rev = 0;
++
++	if (!link->dc->config.edp_detect_requires_aux || link->local_sink)
++		return false;
++
++	if (panel_cntl && panel_cntl->funcs->is_panel_powered_on(panel_cntl))
++		return false;
++
++	return core_link_read_dpcd(link, DP_DPCD_REV, &dpcd_rev,
++				   sizeof(dpcd_rev)) != DC_OK || !dpcd_rev;
++}
++
+ bool link_detect_connection_type(struct dc_link *link, enum dc_connection_type *type)
+ {
+ 	if (link->connector_signal == SIGNAL_TYPE_LVDS) {
+@@ -1603,6 +1631,11 @@ bool link_detect_connection_type(struct dc_link *link, enum dc_connection_type *
+ 		return link_detect_connection_type_analog(link, type);
+ 
+ 	if (link->connector_signal == SIGNAL_TYPE_EDP) {
++		if (edp_muxed_to_other_gpu(link)) {
++			*type = dc_connection_none;
++			return true;
++		}
++
+ 		/*in case it is not on*/
+ 		if (!link->dc->config.edp_no_power_sequencing)
+ 			link->dc->hwss.edp_power_control(link, true);
+-- 
+2.56.1
+

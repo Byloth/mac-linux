@@ -1,0 +1,196 @@
+From 8e63bc97f7506f5d42f62f11ce858a3712aaec99 Mon Sep 17 00:00:00 2001
+From: Matteo Bilotta <me@byloth.dev>
+Date: Sun, 1 Nov 2026 16:35:14 +0100
+Subject: [PATCH 05/32] ALSA: hda/intel: keep the dGPU HDMI audio off across
+ system sleep
+
+The HDMI audio function of a dGPU powered off by vga_switcheroo (D3cold) has
+no power and cannot wake anything, but its HDMI jack input devices and PCM
+children make the PM core resume the controller, and through the device link
+the GPU, at every system sleep.
+
+When the controller is runtime suspended in D3cold with vga_switcheroo, use
+DPM_FLAG_SMART_SUSPEND | DPM_FLAG_MAY_SKIP_RESUME, return 1 from prepare
+(direct-complete) and let the children skip resume; if the PM core resumes it
+anyway, restore its config space and resume normally.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ sound/hda/controllers/intel.c | 114 ++++++++++++++++++++++++++++++++++
+ sound/hda/controllers/intel.h |   2 +
+ 2 files changed, 116 insertions(+)
+
+diff --git a/sound/hda/controllers/intel.c b/sound/hda/controllers/intel.c
+index 7d3f2b6..cd3841d 100644
+--- a/sound/hda/controllers/intel.c
++++ b/sound/hda/controllers/intel.c
+@@ -1020,11 +1020,66 @@ static void __azx_runtime_resume(struct azx *chip)
+ 		display_power(chip, false);
+ }
+ 
++/*
++ * dGPU HDMI audio powered off along with the GPU (see azx_prepare()). Called
++ * from ->prepare(): power.smart_suspend is computed by the PM core only after
++ * ->prepare() returns (stale or unset here), so test the driver flag instead.
++ */
++static bool azx_dgpu_audio_off(struct device *dev)
++{
++	return dev_pm_test_driver_flags(dev, DPM_FLAG_SMART_SUSPEND) &&
++	       pm_runtime_suspended(dev) &&
++	       to_pci_dev(dev)->current_state == PCI_D3cold;
++}
++
++static int azx_child_may_skip(struct device *dev, void *data)
++{
++	if (!dev->power.driver_flags)
++		dev_pm_set_driver_flags(dev, DPM_FLAG_MAY_SKIP_RESUME);
++	return device_for_each_child(dev, NULL, azx_child_may_skip);
++}
++
++static int azx_child_may_skip_undo(struct device *dev, void *data)
++{
++	if (dev->power.driver_flags == DPM_FLAG_MAY_SKIP_RESUME)
++		dev_pm_set_driver_flags(dev, 0);
++	return device_for_each_child(dev, NULL, azx_child_may_skip_undo);
++}
++
+ static int azx_prepare(struct device *dev)
+ {
+ 	struct snd_card *card = dev_get_drvdata(dev);
+ 	struct azx *chip;
+ 
++	if (dev_pm_test_driver_flags(dev, DPM_FLAG_SMART_SUSPEND))
++		dev_dbg(dev, "prepare: runtime %s, %s\n",
++			pm_runtime_suspended(dev) ? "suspended" :
++			pm_runtime_status_suspended(dev) ? "suspended (disabled)" : "active",
++			pci_power_name(to_pci_dev(dev)->current_state));
++
++	/*
++	 * HDMI audio of a discrete GPU whose power is cut together with the GPU
++	 * (vga_switcheroo dynamic power control): runtime suspended in D3cold it
++	 * is unpowered and is left alone across system sleep (smart suspend, see
++	 * azx_probe_continue()). Its card, PCM and HDMI jack input devices are
++	 * software-only, but without DPM_FLAG_MAY_SKIP_RESUME the PM core marks
++	 * them "must resume" and propagates that to the controller and, through
++	 * the device link, to the GPU: both would be "resumed" at system resume
++	 * while powered off. Let those children be skipped too, for this
++	 * transition only (undone in azx_complete()).
++	 */
++	if (azx_dgpu_audio_off(dev)) {
++		struct hda_intel *hda;
++
++		device_for_each_child(dev, NULL, azx_child_may_skip);
++		if (card) {
++			hda = container_of((struct azx *)card->private_data,
++					   struct hda_intel, chip);
++			hda->dgpu_children_may_skip = 1;
++		}
++		return 1;
++	}
++
+ 	if (!azx_is_pm_ready(card))
+ 		return 0;
+ 
+@@ -1045,6 +1100,16 @@ static void azx_complete(struct device *dev)
+ 	struct snd_card *card = dev_get_drvdata(dev);
+ 	struct azx *chip;
+ 
++	if (card) {
++		struct hda_intel *hda = container_of((struct azx *)card->private_data,
++						     struct hda_intel, chip);
++
++		if (hda->dgpu_children_may_skip) {
++			device_for_each_child(dev, NULL, azx_child_may_skip_undo);
++			hda->dgpu_children_may_skip = 0;
++		}
++	}
++
+ 	if (!azx_is_pm_ready(card))
+ 		return;
+ 
+@@ -1058,6 +1123,26 @@ static int azx_suspend(struct device *dev)
+ 	struct snd_card *card = dev_get_drvdata(dev);
+ 	struct azx *chip;
+ 
++	/*
++	 * Left runtime suspended by the PCI core (DPM_FLAG_SMART_SUSPEND, dGPU
++	 * HDMI audio): nothing to do, it is reinitialized at its next runtime
++	 * resume.
++	 */
++	if (dev_pm_smart_suspend(dev) && pm_runtime_status_suspended(dev)) {
++		/*
++		 * Nothing to restore at system resume either: without this the
++		 * PCI core (pci_pm_resume) powers it to D0 to restore the saved
++		 * config, which fails on an unpowered device ("device
++		 * inaccessible"). The saved data is kept, the flag is set back in
++		 * azx_resume() for the next runtime resume.
++		 */
++		to_pci_dev(dev)->state_saved = false;
++		if (card)
++			container_of((struct azx *)card->private_data,
++				     struct hda_intel, chip)->dgpu_left_off = 1;
++		return 0;
++	}
++
+ 	if (!azx_is_pm_ready(card))
+ 		return 0;
+ 
+@@ -1073,6 +1158,24 @@ static int azx_resume(struct device *dev)
+ 	struct snd_card *card = dev_get_drvdata(dev);
+ 	struct azx *chip;
+ 
++	/* see azx_suspend() */
++	if (card) {
++		struct hda_intel *hda = container_of((struct azx *)card->private_data,
++						     struct hda_intel, chip);
++
++		if (hda->dgpu_left_off) {
++			hda->dgpu_left_off = 0;
++			to_pci_dev(dev)->state_saved = true;
++			if (pm_runtime_status_suspended(dev))
++				return 0;
++			/*
++			 * Resumed by the PM core after all: its config was not
++			 * restored (no saved state flagged), do it here.
++			 */
++			pci_restore_state(to_pci_dev(dev));
++		}
++	}
++
+ 	if (!azx_is_pm_ready(card))
+ 		return 0;
+ 
+@@ -2449,6 +2552,17 @@ static int azx_probe_continue(struct azx *chip, bool free_on_error)
+ 		pm_runtime_put_autosuspend(&pci->dev);
+ 	}
+ 
++	/*
++	 * HDMI audio of a discrete GPU: when runtime suspended it is unpowered
++	 * along with the GPU, so leave it alone across system sleep instead of
++	 * resuming it (which, through the device link, powers the GPU up at
++	 * every system suspend). Its HDMI jack input devices rule out
++	 * direct-complete, hence smart suspend. See azx_suspend().
++	 */
++	if (use_vga_switcheroo(hda) && azx_has_pm_runtime(chip))
++		dev_pm_set_driver_flags(&pci->dev, DPM_FLAG_SMART_SUSPEND |
++						   DPM_FLAG_MAY_SKIP_RESUME);
++
+ out_free:
+ 	if (!hda->need_i915_power)
+ 		display_power(chip, false);
+diff --git a/sound/hda/controllers/intel.h b/sound/hda/controllers/intel.h
+index 4efb3b0..db5c768 100644
+--- a/sound/hda/controllers/intel.h
++++ b/sound/hda/controllers/intel.h
+@@ -17,6 +17,8 @@ struct hda_intel {
+ 	struct list_head list;
+ 
+ 	/* extra flags */
++	unsigned int dgpu_children_may_skip:1;	/* see azx_prepare() */
++	unsigned int dgpu_left_off:1;		/* see azx_suspend() */
+ 	unsigned int irq_pending_warned:1;
+ 	unsigned int probe_continued:1;
+ 	unsigned int runtime_pm_disabled:1;
+-- 
+2.56.1
+

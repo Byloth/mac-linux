@@ -1,0 +1,108 @@
+From 2e8bff671c8b3f5dba9cbafc1e7e257f2c3f26f5 Mon Sep 17 00:00:00 2001
+From: Matteo Bilotta <me@byloth.dev>
+Date: Mon, 2 Nov 2026 16:42:28 +0100
+Subject: [PATCH 12/32] platform/x86: apple-gmux: switch the panel to the
+ integrated GPU at boot
+
+The firmware puts the panel on the discrete GPU when the EFI variable
+gpu-power-prefs is missing: macOS deletes it, and so does an NVRAM reset.
+The integrated GPU then cannot reach the panel (i915: "failed to retrieve
+link info, disabling eDP"), there is no boot splash, and the discrete GPU
+has to stay powered for the whole session, until a reboot with the variable
+rewritten.
+
+When the panel is found on the discrete GPU at probe, switch it (display
+and DDC) to the integrated GPU and make that the default VGA device. This
+happens before the GPU drivers probe, since they wait for the gmux handler
+(vga_switcheroo_client_probe_defer()), and vga_switcheroo then makes the
+integrated GPU's client the active one. The firmware framebuffer stays on
+the discrete GPU, unseen, until its driver takes over. The behaviour can be
+turned off with apple_gmux.boot_igd=0.
+
+vga_set_default_device() is exported for this (apple-gmux is a module).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/pci/vgaarb.c              |  1 +
+ drivers/platform/x86/apple-gmux.c | 39 +++++++++++++++++++++++++++++++
+ 2 files changed, 40 insertions(+)
+
+diff --git a/drivers/pci/vgaarb.c b/drivers/pci/vgaarb.c
+index 3de05ae..c4b0a86 100644
+--- a/drivers/pci/vgaarb.c
++++ b/drivers/pci/vgaarb.c
+@@ -143,6 +143,7 @@ void vga_set_default_device(struct pci_dev *pdev)
+ 	pci_dev_put(vga_default);
+ 	vga_default = pci_dev_get(pdev);
+ }
++EXPORT_SYMBOL_GPL(vga_set_default_device);
+ 
+ /**
+  * vga_remove_vgacon - deactivate VGA console
+diff --git a/drivers/platform/x86/apple-gmux.c b/drivers/platform/x86/apple-gmux.c
+index bda5759..838b774 100644
+--- a/drivers/platform/x86/apple-gmux.c
++++ b/drivers/platform/x86/apple-gmux.c
+@@ -23,6 +23,7 @@
+ #include <linux/dmi.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/vga_switcheroo.h>
++#include <linux/vgaarb.h>
+ #include <linux/debugfs.h>
+ #include <acpi/video.h>
+ #include <asm/io.h>
+@@ -988,6 +989,43 @@ static int is_thunderbolt(struct device *dev, void *data)
+ 	return to_pci_dev(dev)->is_thunderbolt;
+ }
+ 
++static bool boot_igd = true;
++module_param(boot_igd, bool, 0444);
++MODULE_PARM_DESC(boot_igd,
++	"Switch the panel to the integrated GPU at boot if the firmware left it on the discrete one (default: true)");
++
++/*
++ * The firmware puts the panel on the discrete GPU when the EFI variable
++ * gpu-power-prefs is missing (macOS deletes it; so does an NVRAM reset). The
++ * integrated GPU then cannot reach the panel (i915: "failed to retrieve link
++ * info, disabling eDP"), there is no boot splash, and the discrete GPU has to
++ * stay powered for the whole session. Switch the panel to the integrated GPU
++ * and make it the default VGA device before the GPU drivers probe: they wait
++ * for this handler (vga_switcheroo_client_probe_defer()), and vga_switcheroo
++ * makes the default device's client the active one. The firmware framebuffer
++ * stays on the discrete GPU, unseen, until its driver takes over.
++ */
++static void gmux_boot_switch_to_igd(struct apple_gmux_data *gmux_data)
++{
++	struct pci_dev *pdev = NULL;
++
++	if (!boot_igd || gmux_data->switch_state_display != VGA_SWITCHEROO_DIS)
++		return;
++
++	while ((pdev = pci_get_base_class(PCI_BASE_CLASS_DISPLAY, pdev)))
++		if (gmux_get_client_id(pdev) == VGA_SWITCHEROO_IGD)
++			break;
++	if (!pdev)
++		return;		/* no integrated GPU: keep the panel where it is */
++
++	gmux_data->switch_state_ddc = VGA_SWITCHEROO_IGD;
++	gmux_data->switch_state_display = VGA_SWITCHEROO_IGD;
++	gmux_write_switch_state(gmux_data);
++	vga_set_default_device(pdev);
++	pci_info(pdev, "panel switched from the discrete GPU (firmware booted on it)\n");
++	pci_dev_put(pdev);
++}
++
+ static int gmux_probe(struct pnp_dev *pnp, const struct pnp_device_id *id)
+ {
+ 	struct apple_gmux_data *gmux_data;
+@@ -1168,6 +1206,7 @@ get_version:
+ 	init_completion(&gmux_data->powerchange_done);
+ 	gmux_enable_interrupts(gmux_data);
+ 	gmux_read_switch_state(gmux_data);
++	gmux_boot_switch_to_igd(gmux_data);
+ 
+ 	/*
+ 	 * Retina MacBook Pros cannot switch the panel's AUX separately
+-- 
+2.56.1
+

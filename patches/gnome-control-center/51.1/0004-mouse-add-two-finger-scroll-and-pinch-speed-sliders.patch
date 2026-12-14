@@ -1,0 +1,175 @@
+From c33df5d88e163f030ec39893a16823df8a4e182c Mon Sep 17 00:00:00 2001
+From: Matteo Bilotta <me@byloth.dev>
+Date: Mon, 2 Nov 2026 15:04:44 +0100
+Subject: [PATCH 04/11] mouse: add two-finger scroll and pinch speed sliders
+
+GNOME has no scroll speed setting, and two-finger scrolling on the
+MacBookPro11,5 touchpad is far too fast. Add sliders for the scroll speed and
+the pinch (zoom) speed to the Touchpad page, stored in the
+io.github.byloth.mac-linux.touchpad schema; the group stays hidden when the
+schema is not installed. The three touchpad sliders (pointer, scroll, pinch)
+get the same width, so they line up.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ panels/mouse/cc-mouse-panel.blp | 58 ++++++++++++++++++++++++++++++++-
+ panels/mouse/cc-mouse-panel.c   | 32 ++++++++++++++++++
+ 2 files changed, 89 insertions(+), 1 deletion(-)
+
+diff --git a/panels/mouse/cc-mouse-panel.blp b/panels/mouse/cc-mouse-panel.blp
+index 5e30b65..5e6964b 100644
+--- a/panels/mouse/cc-mouse-panel.blp
++++ b/panels/mouse/cc-mouse-panel.blp
+@@ -191,7 +191,8 @@ template $CcMousePanel: $CcPanel {
+ 
+                 [suffix]
+                 Scale touchpad_speed_scale {
+-                  hexpand: true;
++                  /* same width as the scroll and pinch speed sliders below (MacBookPro11,5 additions) */
++                  width-request: 220;
+ 
+                   marks [
+                     mark (-1, bottom, _("Slow")),
+@@ -271,6 +272,61 @@ template $CcMousePanel: $CcPanel {
+               }
+             }
+ 
++            /* Two-finger scroll and pinch speed (MacBookPro11,5); shown only when the
++               io.github.byloth.mac-linux.touchpad schema is installed */
++            Adw.PreferencesGroup touchpad_gesture_speed_group {
++              visible: false;
++              sensitive: bind touchpad_toggle_row.active;
++
++              Adw.ActionRow {
++                title: _("Scroll S_peed");
++                use-underline: true;
++                activatable-widget: touchpad_scroll_speed_scale;
++
++                [suffix]
++                Scale touchpad_scroll_speed_scale {
++                  width-request: 220;
++
++                  marks [
++                    mark (0.1, bottom, _("Slow")),
++                    mark (0.4),
++                    mark (1, bottom, _("Fast")),
++                  ]
++
++                  adjustment: Adjustment {
++                    lower: 0.1;
++                    upper: 1;
++                    step-increment: 0.05;
++                    page-increment: 0.1;
++                  };
++                }
++              }
++
++              Adw.ActionRow {
++                title: _("Pinch Spee_d");
++                use-underline: true;
++                activatable-widget: touchpad_pinch_speed_scale;
++
++                [suffix]
++                Scale touchpad_pinch_speed_scale {
++                  width-request: 220;
++
++                  marks [
++                    mark (0.5, bottom, _("Slow")),
++                    mark (1),
++                    mark (2, bottom, _("Fast")),
++                  ]
++
++                  adjustment: Adjustment {
++                    lower: 0.5;
++                    upper: 2;
++                    step-increment: 0.05;
++                    page-increment: 0.1;
++                  };
++                }
++              }
++            }
++
+             Adw.PreferencesGroup {
+               Adw.ButtonRow {
+                 title: _("Test _Settings");
+diff --git a/panels/mouse/cc-mouse-panel.c b/panels/mouse/cc-mouse-panel.c
+index ada22fb..b337f1e 100644
+--- a/panels/mouse/cc-mouse-panel.c
++++ b/panels/mouse/cc-mouse-panel.c
+@@ -53,6 +53,9 @@ struct _CcMousePanel {
+     CcSplitRow *touchpad_scroll_direction_row;
+     CcSplitRow *touchpad_scroll_method_row;
+     GtkScale *touchpad_speed_scale;
++    AdwPreferencesGroup *touchpad_gesture_speed_group;
++    GtkScale *touchpad_scroll_speed_scale;
++    GtkScale *touchpad_pinch_speed_scale;
+     AdwSwitchRow *touchpad_toggle_row;
+     AdwSwitchRow *touchpad_typing_row;
+     AdwSwitchRow *touchpad_external_mouse_row;
+@@ -64,6 +67,7 @@ struct _CcMousePanel {
+ 
+     GSettings *mouse_settings;
+     GSettings *touchpad_settings;
++    GSettings *gesture_speed_settings; /* NULL if the schema is not installed */
+     GSettings *pointingstick_settings;
+ 
+     gboolean have_mouse;
+@@ -376,6 +380,7 @@ cc_mouse_panel_dispose (GObject *object)
+ 
+     g_clear_object (&self->mouse_settings);
+     g_clear_object (&self->touchpad_settings);
++    g_clear_object (&self->gesture_speed_settings);
+     g_clear_pointer (&self->mouse_test, gtk_window_destroy);
+ 
+     G_OBJECT_CLASS (cc_mouse_panel_parent_class)->dispose (object);
+@@ -394,6 +399,29 @@ test_button_row_activated_cb (CcMousePanel *self)
+     gtk_window_present (self->mouse_test);
+ }
+ 
++/* MacBookPro11,5: two-finger scroll and pinch speed for the touchpad
++ * (io.github.byloth.mac-linux.touchpad); the group stays hidden when the schema is not installed */
++static void
++setup_gesture_speed (CcMousePanel *self)
++{
++    GSettingsSchemaSource *source = g_settings_schema_source_get_default ();
++    g_autoptr (GSettingsSchema) schema = NULL;
++
++    if (source)
++        schema = g_settings_schema_source_lookup (source, "io.github.byloth.mac-linux.touchpad", TRUE);
++    if (!schema)
++        return;
++
++    self->gesture_speed_settings = g_settings_new_full (schema, NULL, NULL);
++    g_settings_bind (self->gesture_speed_settings, "scroll-speed",
++                     gtk_range_get_adjustment (GTK_RANGE (self->touchpad_scroll_speed_scale)), "value",
++                     G_SETTINGS_BIND_DEFAULT);
++    g_settings_bind (self->gesture_speed_settings, "pinch-speed",
++                     gtk_range_get_adjustment (GTK_RANGE (self->touchpad_pinch_speed_scale)), "value",
++                     G_SETTINGS_BIND_DEFAULT);
++    gtk_widget_set_visible (GTK_WIDGET (self->touchpad_gesture_speed_group), TRUE);
++}
++
+ static void
+ cc_mouse_panel_init (CcMousePanel *self)
+ {
+@@ -417,6 +445,7 @@ cc_mouse_panel_init (CcMousePanel *self)
+     self->have_pointingstick = pointingstick_is_present ();
+ 
+     setup_dialog (self);
++    setup_gesture_speed (self);
+ }
+ 
+ static void
+@@ -453,6 +482,9 @@ cc_mouse_panel_class_init (CcMousePanelClass *klass)
+     gtk_widget_class_bind_template_child (widget_class, CcMousePanel, touchpad_scroll_method_row);
+     gtk_widget_class_bind_template_child (widget_class, CcMousePanel, touchpad_stack_page);
+     gtk_widget_class_bind_template_child (widget_class, CcMousePanel, touchpad_speed_scale);
++    gtk_widget_class_bind_template_child (widget_class, CcMousePanel, touchpad_gesture_speed_group);
++    gtk_widget_class_bind_template_child (widget_class, CcMousePanel, touchpad_scroll_speed_scale);
++    gtk_widget_class_bind_template_child (widget_class, CcMousePanel, touchpad_pinch_speed_scale);
+     gtk_widget_class_bind_template_child (widget_class, CcMousePanel, touchpad_toggle_row);
+     gtk_widget_class_bind_template_child (widget_class, CcMousePanel, touchpad_typing_row);
+     gtk_widget_class_bind_template_child (widget_class, CcMousePanel, touchpad_external_mouse_row);
+-- 
+2.56.1
+

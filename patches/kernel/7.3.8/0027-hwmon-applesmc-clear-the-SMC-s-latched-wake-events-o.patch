@@ -1,0 +1,130 @@
+From d8fe69b6b4888f1fb69619f23f94a83aeb223af9 Mon Sep 17 00:00:00 2001
+From: Matteo Bilotta <me@byloth.dev>
+Date: Tue, 17 Nov 2026 22:20:59 +0100
+Subject: [PATCH 27/32] hwmon: applesmc: clear the SMC's latched wake events on
+ resume
+
+On the MacBookPro11,4/11,5 the SMC latches the events that woke the machine
+in the EC bytes the DSDT calls LWE0..LWE3 (LWLO: lid opened, LWAI: AC
+inserted, LWPB: power button, ...). The DSDT clears them in _WAK, but only
+for an OS that is not macOS:
+
+	If (!OSDW ())
+	{
+	    Notify (\_SB.PWRB, 0x02)
+	    \_SB.PCI0.LPCB.EC.LWE0 = 0x00
+	    ...
+	    \_SB.PCI0.LPCB.EC.LWE3 = 0x00
+	}
+
+Linux answers _OSI("Darwin") on Apple hardware, so the firmware leaves them
+to the OS and nothing clears them. After a wake by opening the lid LWLO
+stays set (EC 0x6c reads 0x01, SMC key MSWr reads 0x19). LID0 is a wake
+device, so every suspend arms the lid wake (_PSW sets EWLO), and from then
+on the SMC ends every sleep that is entered with the lid open after two or
+three seconds. Sleeps entered by closing the lid are not affected, which
+makes the failure look random; only an SMC reset clears the state.
+
+Clear LWE0..LWE3 on resume and at probe when \OSDW evaluates true, as the
+firmware does for other systems.
+
+Tested on a MacBookPro11,5: lid close, lid open, suspend from the desktop
+with the lid open: woke by itself after 3 s before, sleeps until woken now.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ drivers/hwmon/applesmc.c | 58 ++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 58 insertions(+)
+
+diff --git a/drivers/hwmon/applesmc.c b/drivers/hwmon/applesmc.c
+index 3f15eb8..2628e7d 100644
+--- a/drivers/hwmon/applesmc.c
++++ b/drivers/hwmon/applesmc.c
+@@ -17,6 +17,7 @@
+ 
+ #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
+ 
++#include <linux/acpi.h>
+ #include <linux/delay.h>
+ #include <linux/platform_device.h>
+ #include <linux/input.h>
+@@ -707,6 +708,58 @@ static int applesmc_init_smcreg(void)
+ }
+ 
+ /* Device model stuff */
++/*
++ * The SMC latches the events that woke the machine in the EC bytes the DSDT
++ * calls LWE0..LWE3 (LWLO: lid opened, LWAI: AC inserted, LWPB: power button,
++ * ...). The DSDT's _WAK clears them, but only for an OS that is not macOS:
++ *
++ *	If (!OSDW ()) { ... EC.LWE0 = 0x00 ... EC.LWE3 = 0x00 ... }
++ *
++ * Linux identifies itself as Darwin on Apple hardware, so the firmware leaves
++ * them to the OS, and nothing clears them. After a wake by opening the lid
++ * LWLO stays set; with the lid wake armed (LID0._PSW sets EWLO at every
++ * suspend) the SMC then ends every later sleep entered with the lid open
++ * after a couple of seconds, until an SMC reset. Clear them on resume, as
++ * the firmware does for other systems.
++ */
++#define APPLESMC_EC_LWE0	0x6c
++#define APPLESMC_EC_LWE_BYTES	4
++
++static bool applesmc_ec_has_lwe;
++
++static void applesmc_ec_lwe_init(void)
++{
++#ifdef CONFIG_ACPI
++	acpi_handle handle;
++
++	/* the offset is the one of the DSDTs it was read from */
++	applesmc_ec_has_lwe =
++		(dmi_match(DMI_PRODUCT_NAME, "MacBookPro11,4") ||
++		 dmi_match(DMI_PRODUCT_NAME, "MacBookPro11,5")) &&
++		ACPI_SUCCESS(acpi_get_handle(NULL, "\\_SB.PCI0.LPCB.EC.LWE0",
++					     &handle));
++#endif
++}
++
++static void applesmc_ec_clear_wake_events(void)
++{
++#ifdef CONFIG_ACPI
++	unsigned long long darwin = 0;
++	int i;
++
++	if (!applesmc_ec_has_lwe)
++		return;
++
++	/* a firmware that does not see macOS has cleared them in _WAK */
++	if (ACPI_FAILURE(acpi_evaluate_integer(NULL, "\\OSDW", NULL, &darwin)) ||
++	    !darwin)
++		return;
++
++	for (i = 0; i < APPLESMC_EC_LWE_BYTES; i++)
++		ec_write(APPLESMC_EC_LWE0 + i, 0);
++#endif
++}
++
+ static int applesmc_probe(struct platform_device *dev)
+ {
+ 	int ret;
+@@ -717,12 +770,17 @@ static int applesmc_probe(struct platform_device *dev)
+ 
+ 	applesmc_device_init();
+ 
++	/* also what an earlier boot or kernel may have left behind */
++	applesmc_ec_lwe_init();
++	applesmc_ec_clear_wake_events();
++
+ 	return 0;
+ }
+ 
+ /* Synchronize device with memorized backlight state */
+ static int applesmc_pm_resume(struct device *dev)
+ {
++	applesmc_ec_clear_wake_events();
+ 	if (smcreg.has_key_backlight)
+ 		applesmc_write_key(BACKLIGHT_KEY, backlight_state, 2);
+ 	return 0;
+-- 
+2.56.1
+

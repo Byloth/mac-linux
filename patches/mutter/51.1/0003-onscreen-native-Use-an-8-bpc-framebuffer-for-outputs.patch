@@ -1,0 +1,153 @@
+From 4d23bc34d8f3e8bf964c30328bf4019247f846a9 Mon Sep 17 00:00:00 2001
+From: Matteo Bilotta <me@byloth.dev>
+Date: Wed, 25 Nov 2026 00:13:41 +0100
+Subject: [PATCH 3/3] onscreen/native: Use an 8 bpc framebuffer for outputs
+ limited to 8 bpc
+
+Since 10 bpc formats are preferred for the onscreen framebuffer whenever
+the primary plane offers one, a 10 bpc framebuffer is scanned out even to
+sinks that cannot show it. A panel whose EDID declares 8 bits per primary
+color is driven at 8 bpc by the kernel (e.g. i915 computes a 24 bpp pipe),
+so the two extra bits are dropped at the output and nothing is gained.
+
+It is not free, however. On Intel hardware up to and including Haswell,
+framebuffer compression only supports XRGB8888, XBGR8888 and RGB565; with
+an XRGB2101010 framebuffer i915 reports 'FBC disabled: pixel format not
+supported'. On a MacBookPro11,5 (Haswell, 2880x1800 eDP panel declaring
+8 bpc), an idle screen with FBC active lets the CPU package rest in C3
+instead of C2, 3 W less at the battery (15 W -> 12 W).
+
+Record the color bit depth that the EDID declares for the digital video
+interface, and pick an 8 bpc format when it is 8 or less. Sinks that
+declare more, or nothing, keep the current behavior.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ src/backends/edid-parse.c                  |  6 +++
+ src/backends/edid.h                        |  3 ++
+ src/backends/native/meta-onscreen-native.c | 57 +++++++++++++++++++++-
+ 3 files changed, 65 insertions(+), 1 deletion(-)
+
+diff --git a/src/backends/edid-parse.c b/src/backends/edid-parse.c
+index 121bba7..47a4af3 100644
+--- a/src/backends/edid-parse.c
++++ b/src/backends/edid-parse.c
+@@ -43,6 +43,7 @@ meta_edid_info_new_parse (const uint8_t *edid,
+   struct di_info *di_info;
+   const struct di_edid *di_edid;
+   const struct di_edid_vendor_product *vendor_product;
++  const struct di_edid_video_input_digital *video_input_digital;
+   const struct di_edid_display_descriptor *const *edid_descriptors;
+   const struct di_color_primaries *default_color_primaries;
+   const struct di_supported_signal_colorimetry *signal_colorimetry;
+@@ -104,6 +105,11 @@ meta_edid_info_new_parse (const uint8_t *edid,
+   /* Default Gamma */
+   info->default_gamma = di_info_get_default_gamma (di_info);
+ 
++  /* Color bit depth */
++  video_input_digital = di_edid_get_video_input_digital (di_edid);
++  if (video_input_digital)
++    info->color_bit_depth = video_input_digital->color_bit_depth;
++
+   /* Supported Signal Colorimetry */
+   signal_colorimetry = di_info_get_supported_signal_colorimetry (di_info);
+   memcpy (&info->colorimetry,
+diff --git a/src/backends/edid.h b/src/backends/edid.h
+index ead8cc4..9c8a34c 100644
+--- a/src/backends/edid.h
++++ b/src/backends/edid.h
+@@ -43,6 +43,9 @@ typedef struct _MetaEdidInfo
+ 
+   int32_t min_vert_rate_hz;
+ 
++  /* Bits per primary color of the digital video interface, 0 if undefined */
++  int color_bit_depth;
++
+   struct di_supported_signal_colorimetry colorimetry;
+   struct di_hdr_static_metadata hdr_static_metadata;
+ } MetaEdidInfo;
+diff --git a/src/backends/native/meta-onscreen-native.c b/src/backends/native/meta-onscreen-native.c
+index a3b40df..530601b 100644
+--- a/src/backends/native/meta-onscreen-native.c
++++ b/src/backends/native/meta-onscreen-native.c
+@@ -2780,6 +2780,42 @@ static const uint32_t default_formats[] = {
+   GBM_FORMAT_ARGB8888,
+ };
+ 
++static const uint32_t formats_8bpc[] = {
++  GBM_FORMAT_XBGR8888,
++  GBM_FORMAT_ABGR8888,
++  GBM_FORMAT_RGBX8888,
++  GBM_FORMAT_RGBA8888,
++  GBM_FORMAT_BGRX8888,
++  GBM_FORMAT_BGRA8888,
++  GBM_FORMAT_XRGB8888,
++  GBM_FORMAT_ARGB8888,
++};
++
++/* A sink that declares 8 (or fewer) bits per color in its EDID is not sent
++ * more than that, whatever the framebuffer holds; a deeper framebuffer only
++ * costs memory bandwidth, and keeps drivers from using scanout features that
++ * are limited to 8 bpc formats (e.g. framebuffer compression on older Intel
++ * hardware).
++ */
++static gboolean
++is_output_limited_to_8bpc (CoglOnscreen *onscreen)
++{
++  MetaOnscreenNative *onscreen_native = META_ONSCREEN_NATIVE (onscreen);
++  const MetaOutputInfo *output_info;
++  int color_bit_depth;
++
++  if (!onscreen_native->output)
++    return FALSE;
++
++  output_info = meta_output_get_info (onscreen_native->output);
++  if (!output_info->edid_info)
++    return FALSE;
++
++  color_bit_depth = output_info->edid_info->color_bit_depth;
++
++  return color_bit_depth > 0 && color_bit_depth <= 8;
++}
++
+ static gboolean
+ choose_onscreen_egl_config (CoglOnscreen  *onscreen,
+                             EGLConfig     *out_config,
+@@ -2800,6 +2836,17 @@ choose_onscreen_egl_config (CoglOnscreen  *onscreen,
+   cogl_display_egl_determine_attributes (COGL_DISPLAY_EGL (cogl_display),
+                                          attrs);
+ 
++  if (is_output_limited_to_8bpc (onscreen) &&
++      meta_renderer_native_choose_gbm_format (kms_plane,
++                                              renderer_egl,
++                                              attrs,
++                                              formats_8bpc,
++                                              G_N_ELEMENTS (formats_8bpc),
++                                              "surface",
++                                              out_config,
++                                              NULL))
++    return TRUE;
++
+   /* Secondary GPU contexts use GLES3, which doesn't guarantee that 10 bpc
+    * formats without alpha are renderable
+    */
+@@ -2924,7 +2971,15 @@ create_bos_gbm (CoglOnscreen  *onscreen,
+       gbm_flags |= GBM_BO_USE_SCANOUT;
+     }
+ 
+-  if (!should_be_sharable)
++  if (is_output_limited_to_8bpc (onscreen))
++    {
++      choose_gbm_format (kms_plane,
++                         formats_8bpc,
++                         G_N_ELEMENTS (formats_8bpc),
++                         &gbm_format);
++    }
++
++  if (gbm_format == 0 && !should_be_sharable)
+     {
+       choose_gbm_format (kms_plane,
+                          alphaless_10bpc_formats,
+-- 
+2.56.1
+

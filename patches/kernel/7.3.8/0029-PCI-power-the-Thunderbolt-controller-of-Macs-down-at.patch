@@ -1,0 +1,349 @@
+From 1c524e1e2afd5eee467b7ce102d75dc6f5bcd5a7 Mon Sep 17 00:00:00 2001
+From: Matteo Bilotta <me@byloth.dev>
+Date: Thu, 26 Nov 2026 16:43:39 +0100
+Subject: [PATCH 29/32] PCI: power the Thunderbolt controller of Macs down at
+ run time
+
+On Macs with a Thunderbolt 1 or 2 controller the controller is always
+powered under Linux, plugged or not. On a MacBookPro11,5 this costs about
+3 W at idle, mostly indirectly: the controller sits behind a root port of
+the CPU and, as long as it is powered, the package does not go deeper than
+PC3 with the display on. With its power cut the package spends 86 % of an
+idle desktop in PC6 (package 4.0 W -> 2.8 W, battery 11.7 W -> about 8.5 W),
+which is what macOS achieves on the same machine.
+
+The firmware provides the means, used by macOS:
+methods below the NHI's ACPI companion to cut and restore the power (TRPE,
+or XRPE on older machines) and to read the controller's wake line (XRIL),
+and a notification on the NHI when that line changes.
+
+Do as macOS does. Attach a PM domain to the upstream bridge of the
+controller, which cuts the power after the bridge has runtime suspended
+and restores it before it resumes. After cutting, poll XRIL until the
+power is really gone. When a notification finds the line low while the
+controller is down, resume the NHI. The firmware's resume from system
+sleep expects the controller powered, so keep it resumed across system
+sleep.
+
+The domain has to be set before the PCIe port driver binds, hence a PCI
+fixup rather than code in the thunderbolt driver. Nothing changes unless
+that driver lets the NHI runtime suspend, which the next patch does.
+
+Based on the approach of Lukas Wunner's "Runtime PM for Thunderbolt on
+Macs" series (2016-2017).
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ drivers/pci/quirks.c | 289 +++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 289 insertions(+)
+
+diff --git a/drivers/pci/quirks.c b/drivers/pci/quirks.c
+index bd550bf..3738a50 100644
+--- a/drivers/pci/quirks.c
++++ b/drivers/pci/quirks.c
+@@ -31,6 +31,7 @@
+ #include <linux/mm.h>
+ #include <linux/nvme.h>
+ #include <linux/platform_data/x86/apple.h>
++#include <linux/pm_domain.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/sizes.h>
+ #include <linux/suspend.h>
+@@ -3965,6 +3966,294 @@ static void quirk_apple_poweroff_thunderbolt(struct pci_dev *dev)
+ DECLARE_PCI_FIXUP_SUSPEND_LATE(PCI_VENDOR_ID_INTEL,
+ 			       PCI_DEVICE_ID_INTEL_CACTUS_RIDGE_4C,
+ 			       quirk_apple_poweroff_thunderbolt);
++
++/*
++ * Apple: Power the Thunderbolt controller down at run time.
++ *
++ * On Macs with a Thunderbolt 1 or 2 controller the firmware lets the OS cut
++ * the power of the whole controller while it is idle. This is Apple's own
++ * mechanism (it predates HotPlugSupportInD3 and _PR3), provided by methods
++ * below the NHI's ACPI companion:
++ *
++ *   TRPE (on, wait_ms)	Cut (0) or restore (1) the power. Restoring retrains
++ *			the link of the root port. Older machines have
++ *			XRPE (on) instead.
++ *   XRIL ()		Level of the controller's wake line: 1 once the power
++ *			is really gone, 0 when the controller has power or
++ *			asks for it.
++ *
++ * The line raises a GPE on both edges; for Darwin the firmware's handler
++ * turns it into Notify (NHI, 0). macOS cuts the power
++ * when the root port has gone to sleep, polls XRIL until it reads 1, and
++ * restores the power when a notification finds XRIL at 0.
++ *
++ * The controller is a PCIe switch: an upstream bridge, and downstream bridges
++ * leading to the NHI and to the hotplug ports for tunneled PCIe. Power is
++ * handled at the upstream bridge, the topmost device of the controller, so
++ * that it is cut only once everything below has runtime suspended and is back
++ * before anything below resumes. The bridge belongs to the PCIe port driver,
++ * hence a PM domain wrapping the PCI bus callbacks, set before a driver binds.
++ *
++ * Whether the controller ever becomes idle is up to the thunderbolt driver:
++ * without it the NHI never runtime suspends and nothing changes.
++ *
++ * The firmware's resume from system sleep expects the controller powered, so
++ * it is kept resumed from prepare to complete.
++ *
++ * Based on the approach of Lukas Wunner's "Runtime PM for Thunderbolt on
++ * Macs" series.
++ */
++struct apple_tb_power {
++	struct list_head list;
++	struct pci_dev *upstream;
++	acpi_handle nhi;
++	bool trpe;
++	bool down;
++	struct dev_pm_domain pm_domain;
++};
++
++static LIST_HEAD(apple_tb_power_list);
++static DEFINE_MUTEX(apple_tb_power_lock);
++
++/* macOS polls XRIL 300 times, 1 ms apart, after cutting the power */
++#define APPLE_TB_POWER_DOWN_POLLS	300
++/* and the device 100 times, 12 ms apart, after restoring it */
++#define APPLE_TB_POWER_UP_POLLS		100
++
++static struct apple_tb_power *apple_tb_power_of(struct device *dev)
++{
++	return container_of(dev->pm_domain, struct apple_tb_power, pm_domain);
++}
++
++static int apple_tb_set_power(struct apple_tb_power *power, bool on)
++{
++	/*
++	 * TRPE sleeps its second argument between link training and looking
++	 * for the device, all inside one second per attempt; a long delay
++	 * makes every attempt time out and the method cycle the power.
++	 */
++	union acpi_object args[2] = {
++		{ .integer = { .type = ACPI_TYPE_INTEGER, .value = on } },
++		{ .integer = { .type = ACPI_TYPE_INTEGER, .value = 0 } },
++	};
++	struct acpi_object_list list = {
++		.count = power->trpe ? 2 : 1,
++		.pointer = args,
++	};
++	acpi_status status;
++
++	status = acpi_evaluate_object(power->nhi, power->trpe ? "TRPE" : "XRPE",
++				      &list, NULL);
++	if (ACPI_FAILURE(status)) {
++		pci_err(power->upstream, "cannot power the Thunderbolt controller %s: %s\n",
++			on ? "up" : "down", acpi_format_exception(status));
++		return -EIO;
++	}
++
++	return 0;
++}
++
++static bool apple_tb_line_is(struct apple_tb_power *power, unsigned long long level)
++{
++	unsigned long long xril;
++
++	return ACPI_SUCCESS(acpi_evaluate_integer(power->nhi, "XRIL", NULL, &xril)) &&
++	       xril == level;
++}
++
++static int apple_tb_runtime_suspend(struct device *dev)
++{
++	struct apple_tb_power *power = apple_tb_power_of(dev);
++	struct pci_dev *pdev = to_pci_dev(dev);
++	int ret, i;
++
++	ret = dev->bus->pm->runtime_suspend(dev);
++	if (ret)
++		return ret;
++
++	ret = apple_tb_set_power(power, false);
++	if (ret) {
++		dev->bus->pm->runtime_resume(dev);
++		return ret;
++	}
++
++	for (i = 0; i < APPLE_TB_POWER_DOWN_POLLS; i++) {
++		if (apple_tb_line_is(power, 1))
++			break;
++		usleep_range(800, 1200);
++	}
++
++	/* nothing below the root port answers any more */
++	pdev->current_state = PCI_D3cold;
++	WRITE_ONCE(power->down, true);
++	pci_dbg(pdev, "Thunderbolt controller powered down\n");
++
++	return 0;
++}
++
++static int apple_tb_runtime_resume(struct device *dev)
++{
++	struct apple_tb_power *power = apple_tb_power_of(dev);
++	struct pci_dev *pdev = to_pci_dev(dev);
++	int ret, i;
++
++	WRITE_ONCE(power->down, false);
++
++	ret = apple_tb_set_power(power, true);
++	if (ret)
++		return ret;
++
++	for (i = 0; i < APPLE_TB_POWER_UP_POLLS; i++) {
++		if (pci_device_is_present(pdev))
++			break;
++		msleep(12);
++	}
++	if (i == APPLE_TB_POWER_UP_POLLS) {
++		pci_err(pdev, "Thunderbolt controller did not come back\n");
++		return -ENODEV;
++	}
++	pci_dbg(pdev, "Thunderbolt controller powered up\n");
++
++	return dev->bus->pm->runtime_resume(dev);
++}
++
++static int apple_tb_prepare(struct device *dev)
++{
++	int ret;
++
++	ret = pm_runtime_resume_and_get(dev);
++	if (ret)
++		return ret;
++
++	if (dev->bus->pm->prepare) {
++		ret = dev->bus->pm->prepare(dev);
++		if (ret < 0) {
++			pm_runtime_put(dev);
++			return ret;
++		}
++	}
++
++	/* no direct-complete: the bridge is to stay as it is now */
++	return 0;
++}
++
++static void apple_tb_complete(struct device *dev)
++{
++	if (dev->bus->pm->complete)
++		dev->bus->pm->complete(dev);
++	pm_runtime_put(dev);
++}
++
++static void apple_tb_notify(acpi_handle handle, u32 event, void *data)
++{
++	struct apple_tb_power *power = data;
++	struct acpi_device *adev;
++	struct device *nhi;
++
++	/*
++	 * Both edges of the line notify, so cutting and restoring the power do
++	 * as well. A request to come back is the line reading low while the
++	 * controller is down.
++	 */
++	if (!READ_ONCE(power->down) || !apple_tb_line_is(power, 0))
++		return;
++
++	/* resume the NHI: its driver then looks at what was plugged in */
++	adev = acpi_fetch_acpi_dev(power->nhi);
++	nhi = adev ? acpi_get_first_physical_node(adev) : NULL;
++	pm_request_resume(nhi ?: &power->upstream->dev);
++}
++
++static int apple_tb_bus_notify(struct notifier_block *nb, unsigned long action,
++			       void *data)
++{
++	struct device *dev = data;
++	struct apple_tb_power *power, *found = NULL;
++
++	if (action != BUS_NOTIFY_REMOVED_DEVICE)
++		return NOTIFY_DONE;
++
++	mutex_lock(&apple_tb_power_lock);
++	list_for_each_entry(power, &apple_tb_power_list, list) {
++		if (&power->upstream->dev == dev) {
++			found = power;
++			list_del(&power->list);
++			break;
++		}
++	}
++	mutex_unlock(&apple_tb_power_lock);
++
++	if (found) {
++		acpi_remove_notify_handler(found->nhi, ACPI_SYSTEM_NOTIFY,
++					   apple_tb_notify);
++		dev_pm_domain_set(dev, NULL);
++		kfree(found);
++	}
++
++	return NOTIFY_OK;
++}
++
++static struct notifier_block apple_tb_bus_nb = {
++	.notifier_call = apple_tb_bus_notify,
++};
++
++static void quirk_apple_thunderbolt_runtime_power(struct pci_dev *dev)
++{
++	static bool notifier_registered;
++	struct apple_tb_power *power;
++	acpi_handle bridge, nhi;
++
++	if (!x86_apple_machine)
++		return;
++	if (pci_pcie_type(dev) != PCI_EXP_TYPE_UPSTREAM || dev->dev.pm_domain)
++		return;
++
++	bridge = ACPI_HANDLE(&dev->dev);
++	if (!bridge)
++		return;
++
++	/*
++	 * Thunderbolt bridges in external devices have no ACPI companion with
++	 * these methods: this also checks that we are at the host's bridge.
++	 */
++	if (ACPI_FAILURE(acpi_get_handle(bridge, "DSB0.NHI0", &nhi)) ||
++	    !acpi_has_method(nhi, "XRIL") ||
++	    (!acpi_has_method(nhi, "TRPE") && !acpi_has_method(nhi, "XRPE")))
++		return;
++
++	power = kzalloc(sizeof(*power), GFP_KERNEL);
++	if (!power)
++		return;
++
++	power->upstream = dev;
++	power->nhi = nhi;
++	power->trpe = acpi_has_method(nhi, "TRPE");
++	power->pm_domain.ops = *dev->dev.bus->pm;
++	power->pm_domain.ops.runtime_suspend = apple_tb_runtime_suspend;
++	power->pm_domain.ops.runtime_resume = apple_tb_runtime_resume;
++	power->pm_domain.ops.prepare = apple_tb_prepare;
++	power->pm_domain.ops.complete = apple_tb_complete;
++
++	if (ACPI_FAILURE(acpi_install_notify_handler(nhi, ACPI_SYSTEM_NOTIFY,
++						     apple_tb_notify, power))) {
++		kfree(power);
++		return;
++	}
++
++	mutex_lock(&apple_tb_power_lock);
++	if (!notifier_registered) {
++		bus_register_notifier(&pci_bus_type, &apple_tb_bus_nb);
++		notifier_registered = true;
++	}
++	list_add(&power->list, &apple_tb_power_list);
++	mutex_unlock(&apple_tb_power_lock);
++
++	dev_pm_domain_set(&dev->dev, &power->pm_domain);
++	pci_info(dev, "quirk: Apple firmware can power the Thunderbolt controller down at run time\n");
++}
++DECLARE_PCI_FIXUP_CLASS_FINAL(PCI_VENDOR_ID_INTEL, PCI_ANY_ID,
++			      PCI_CLASS_BRIDGE_PCI, 8,
++			      quirk_apple_thunderbolt_runtime_power);
+ #endif
+ 
+ /*
+-- 
+2.56.1
+

@@ -1,0 +1,381 @@
+From 241f799436f665bb12e23ca2ca890c31fda24d98 Mon Sep 17 00:00:00 2001
+From: Matteo Bilotta <me@byloth.dev>
+Date: Sun, 1 Nov 2026 16:35:14 +0100
+Subject: [PATCH 03/32] drm/amdgpu: support the Apple gmux dual-GPU power
+ switch on SI
+
+MacBookPro11,5 (Cape Verde, "Radeon R9 M370X") switches the discrete GPU
+power through apple-gmux and vga_switcheroo, without ATPX.
+
+- gmc_v6_0: restore MC_VM_FB_LOCATION and HDP_NONSURFACE_* if the vBIOS moved
+  VRAM after a re-POST (power cycle, S3): the EFI places VRAM at 0, the vBIOS
+  ASIC_Init at 0xf400000000, and the CP hangs on its first memory access.
+- Treat a non-removable dGPU behind apple-gmux as PX (AMD_IS_PX), with runtime
+  PM through vga_switcheroo (amdgpu_device_px_is_gmux()).
+- System sleep: do not reset the ASIC in suspend_noirq on gmux Macs (the
+  vga_switcheroo powered-off case is handled upstream since 7.2.13); allow direct-complete and smart suspend
+  when runtime suspended (the GPU stays off across S3); full resume if the PM
+  core resumed it anyway.
+- Do not set DRM_SWITCH_POWER_CHANGING during runtime transitions for gmux PX,
+  so compositors can open the device while it powers up.
+- Runtime idle: ignore eDP connectors (the panel is on the integrated GPU).
+- No fbdev console on the dGPU when the panel is driven by the other GPU.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/amd/amdgpu/amdgpu.h        |   3 +
+ drivers/gpu/drm/amd/amdgpu/amdgpu_device.c |  27 +++++
+ drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c    | 129 +++++++++++++++++++--
+ drivers/gpu/drm/amd/amdgpu/gmc_v6_0.c      |  26 ++++-
+ 4 files changed, 173 insertions(+), 12 deletions(-)
+
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu.h b/drivers/gpu/drm/amd/amdgpu/amdgpu.h
+index a63404a..80eb9b9 100644
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu.h
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu.h
+@@ -889,6 +889,8 @@ struct amdgpu_device {
+ 
+ 	/* enable runtime pm on the device */
+ 	bool                            in_runpm;
++	/* Apple gmux PX: left powered off across system suspend (amdgpu_pmops_suspend) */
++	bool                            gmux_left_off;
+ 	bool                            has_pr3;
+ 
+ 	bool                            ucode_sysfs_en;
+@@ -1203,6 +1205,7 @@ int amdgpu_device_mode1_reset(struct amdgpu_device *adev);
+ int amdgpu_device_link_reset(struct amdgpu_device *adev);
+ bool amdgpu_device_supports_atpx(struct amdgpu_device *adev);
+ bool amdgpu_device_supports_px(struct amdgpu_device *adev);
++bool amdgpu_device_px_is_gmux(struct amdgpu_device *adev);
+ bool amdgpu_device_supports_boco(struct amdgpu_device *adev);
+ bool amdgpu_device_supports_smart_shift(struct amdgpu_device *adev);
+ int amdgpu_device_supports_baco(struct amdgpu_device *adev);
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c
+index 948886f..02b11ad 100644
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c
+@@ -26,6 +26,7 @@
+  *          Jerome Glisse
+  */
+ 
++#include <linux/apple-gmux.h>
+ #include <linux/aperture.h>
+ #include <linux/power_supply.h>
+ #include <linux/kthread.h>
+@@ -570,6 +571,20 @@ bool amdgpu_device_supports_px(struct amdgpu_device *adev)
+ 	return false;
+ }
+ 
++/**
++ * amdgpu_device_px_is_gmux - PX through the Apple gmux instead of ATPX
++ *
++ * @adev: amdgpu device pointer
++ *
++ * The power is cut by the gmux (vga_switcheroo handler), behind the device:
++ * once runtime suspended the GPU is in D3cold, which the PCI core leaves alone
++ * during system sleep, so direct-complete can be used (unlike ATPX).
++ */
++bool amdgpu_device_px_is_gmux(struct amdgpu_device *adev)
++{
++	return amdgpu_device_supports_px(adev) && !amdgpu_has_atpx();
++}
++
+ /**
+  * amdgpu_device_supports_boco - Is the device a dGPU with ACPI power resources
+  *
+@@ -2073,6 +2088,18 @@ static int amdgpu_device_ip_early_init(struct amdgpu_device *adev)
+ 	    !dev_is_removable(&adev->pdev->dev))
+ 		adev->flags |= AMD_IS_PX;
+ 
++	/*
++	 * Apple dual-GPU Macs (e.g. MacBookPro11,5): no ATPX, the power of the
++	 * discrete GPU is switched by the gmux through vga_switcheroo (apple-gmux
++	 * handler). Same model as ATPX PX: runtime PM, with the vga_switcheroo PM
++	 * domain cutting the power once the GPU is runtime suspended.
++	 */
++	if (!(adev->flags & (AMD_IS_PX | AMD_IS_APU)) && !amdgpu_has_atpx() &&
++	    apple_gmux_present() && !dev_is_removable(&adev->pdev->dev)) {
++		adev->flags |= AMD_IS_PX;
++		dev_info(adev->dev, "Apple gmux: discrete GPU power switched through vga_switcheroo\n");
++	}
++
+ 	if (!(adev->flags & AMD_IS_APU))
+ 		adev->has_pr3 = adev->link_partner &&
+ 			pci_pr3_present(adev->link_partner);
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c
+index a5b9451..8a9a608 100644
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c
+@@ -38,6 +38,7 @@
+ #include <linux/mmu_notifier.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/suspend.h>
++#include <linux/apple-gmux.h>
+ #include <linux/vga_switcheroo.h>
+ 
+ #include "amdgpu.h"
+@@ -2383,6 +2384,37 @@ static bool amdgpu_support_enabled(struct device *dev,
+ 	return false;
+ }
+ 
++/*
++ * Apple gmux PX: is the internal panel muxed to the other GPU? Then this GPU
++ * has no console to show: the fbdev client would only fail at every runtime
++ * resume ("Cannot find any crtc or sizes") and, with an external display
++ * connected, grab that display before the desktop does. The eDP connector
++ * reports the result of the boot detection (no hardware access: DC with
++ * edp_detect_requires_aux has no sink when the panel's AUX does not answer).
++ */
++static bool amdgpu_gmux_panel_elsewhere(struct amdgpu_device *adev)
++{
++	struct drm_connector_list_iter iter;
++	struct drm_connector *connector;
++	bool panel = false;
++
++	if (!amdgpu_device_px_is_gmux(adev))
++		return false;
++
++	drm_connector_list_iter_begin(adev_to_drm(adev), &iter);
++	drm_for_each_connector_iter(connector, &iter) {
++		if (connector->connector_type == DRM_MODE_CONNECTOR_eDP &&
++		    connector->funcs->detect &&
++		    connector->funcs->detect(connector, false) == connector_status_connected)
++			panel = true;
++	}
++	drm_connector_list_iter_end(&iter);
++
++	if (!panel)
++		dev_info(adev->dev, "Apple gmux: panel on the other GPU, no fbdev console here\n");
++	return !panel;
++}
++
+ static int amdgpu_pci_probe(struct pci_dev *pdev,
+ 			    const struct pci_device_id *ent)
+ {
+@@ -2475,9 +2507,12 @@ retry_init:
+ 	/*
+ 	 * 1. don't init fbdev on hw without DCE
+ 	 * 2. don't init fbdev if there are no connectors
++	 * 3. don't init fbdev on an Apple gmux discrete GPU that does not drive
++	 *    the panel (the console is on the integrated GPU)
+ 	 */
+ 	if (adev->mode_info.mode_config_initialized &&
+-	    !list_empty(&adev_to_drm(adev)->mode_config.connector_list)) {
++	    !list_empty(&adev_to_drm(adev)->mode_config.connector_list) &&
++	    !amdgpu_gmux_panel_elsewhere(adev)) {
+ 		const struct drm_format_info *format;
+ 
+ 		/* select 8 bpp console on low vram cards */
+@@ -2495,10 +2530,10 @@ retry_init:
+ 
+ 	if (adev->pm.rpm_mode != AMDGPU_RUNPM_NONE) {
+ 		/* only need to skip on ATPX */
+-		if (amdgpu_device_supports_px(adev))
++		if (amdgpu_device_supports_px(adev) && !amdgpu_device_px_is_gmux(adev))
+ 			dev_pm_set_driver_flags(ddev->dev, DPM_FLAG_NO_DIRECT_COMPLETE);
+-		/* we want direct complete for BOCO */
+-		if (amdgpu_device_supports_boco(adev))
++		/* we want direct complete for BOCO and for the Apple gmux */
++		if (amdgpu_device_supports_boco(adev) || amdgpu_device_px_is_gmux(adev))
+ 			dev_pm_set_driver_flags(ddev->dev, DPM_FLAG_SMART_PREPARE |
+ 						DPM_FLAG_SMART_SUSPEND |
+ 						DPM_FLAG_MAY_SKIP_RESUME);
+@@ -2610,7 +2645,8 @@ static int amdgpu_pmops_prepare(struct device *dev)
+ 	/* Return a positive number here so
+ 	 * DPM_FLAG_SMART_SUSPEND works properly
+ 	 */
+-	if (amdgpu_device_supports_boco(adev) && pm_runtime_suspended(dev))
++	if ((amdgpu_device_supports_boco(adev) || amdgpu_device_px_is_gmux(adev)) &&
++	    pm_runtime_suspended(dev))
+ 		return 1;
+ 
+ 	/* if we will not support s3 or s2i for the device
+@@ -2625,14 +2661,39 @@ static int amdgpu_pmops_prepare(struct device *dev)
+ 
+ static void amdgpu_pmops_complete(struct device *dev)
+ {
+-	amdgpu_device_complete(dev_get_drvdata(dev));
++	struct drm_device *drm_dev = dev_get_drvdata(dev);
++
++	/* see amdgpu_pmops_suspend(): powered off, nothing to complete */
++	if (amdgpu_device_px_is_gmux(drm_to_adev(drm_dev)) &&
++	    pm_runtime_status_suspended(dev))
++		return;
++
++	amdgpu_device_complete(drm_dev);
+ }
+ 
++static int amdgpu_pmops_runtime_resume(struct device *dev);
++
+ static int amdgpu_pmops_suspend(struct device *dev)
+ {
+ 	struct drm_device *drm_dev = dev_get_drvdata(dev);
+ 	struct amdgpu_device *adev = drm_to_adev(drm_dev);
+ 
++	/*
++	 * Apple gmux PX: runtime suspended means powered off by the gmux. The
++	 * PCI core leaves it alone (DPM_FLAG_SMART_SUSPEND) when direct-complete
++	 * is not possible (e.g. the HDMI audio function, a consumer of the GPU,
++	 * has input devices that cannot direct-complete): nothing to do.
++	 */
++	if (amdgpu_device_px_is_gmux(adev) && pm_runtime_status_suspended(dev)) {
++		adev->gmux_left_off = true;
++		/*
++		 * Nothing for pci_pm_resume() to restore either (it would try D0
++		 * on the unpowered GPU: "device inaccessible"); set back below.
++		 */
++		to_pci_dev(dev)->state_saved = false;
++		return 0;
++	}
++
+ 	if (amdgpu_acpi_is_s0ix_active(adev))
+ 		adev->in_s0ix = true;
+ 	else if (amdgpu_acpi_is_s3_active(adev))
+@@ -2672,6 +2733,15 @@ static int amdgpu_pmops_suspend_noirq(struct device *dev)
+ 	if (drm_dev->switch_power_state == DRM_SWITCH_POWER_OFF)
+ 		return 0;
+ 
++	/*
++	 * On dual-GPU Macs the discrete GPU is powered by gmux and fully
++	 * re-POSTed on resume. The suspend reset (on SI: SPLL powerdown, clock
++	 * bypass, PCI config reset) leaves it in a state that the resume
++	 * sequence does not recover from (CP hangs in the ring test).
++	 */
++	if (apple_gmux_present())
++		return 0;
++
+ 	if (amdgpu_acpi_should_gpu_reset(adev)) {
+ 		amdgpu_device_lock_reset_domain(adev->reset_domain);
+ 		r = amdgpu_asic_reset(adev);
+@@ -2688,11 +2758,32 @@ static int amdgpu_pmops_resume(struct device *dev)
+ 	struct amdgpu_device *adev = drm_to_adev(drm_dev);
+ 	int r;
+ 
++	/* see amdgpu_pmops_suspend(): it stays powered off */
++	if (adev->gmux_left_off) {
++		adev->gmux_left_off = false;
++		to_pci_dev(dev)->state_saved = true;
++		if (pm_runtime_status_suspended(dev))
++			return 0;
++		/*
++		 * The PM core resumed it after all ("must resume"); apple-gmux
++		 * then keeps it powered (gmux_resume()). Bring it up the way a
++		 * runtime resume does, instead of leaving it marked active but
++		 * uninitialized.
++		 */
++		dev_warn(dev, "resumed by the PM core after being left powered off: full resume\n");
++		return amdgpu_pmops_runtime_resume(dev);
++	}
++
+ 	if (!adev->in_s0ix && !adev->in_s3)
+ 		return 0;
+ 
+-	/* Avoids registers access if device is physically gone */
+-	if (!pci_device_is_present(adev->pdev))
++	/*
++	 * Avoids registers access if device is physically gone. A GPU powered
++	 * off by vga_switcheroo is not present either, but it is not gone:
++	 * marking it would break every later switch-on.
++	 */
++	if (drm_dev->switch_power_state != DRM_SWITCH_POWER_OFF &&
++	    !pci_device_is_present(adev->pdev))
+ 		adev->no_hw_access = true;
+ 
+ 	r = amdgpu_device_resume(drm_dev, true);
+@@ -2775,6 +2866,14 @@ static int amdgpu_runtime_idle_check_display(struct device *dev)
+ 			mutex_lock(&drm_dev->mode_config.mutex);
+ 			drm_connector_list_iter_begin(drm_dev, &iter);
+ 			drm_for_each_connector_iter(list_connector, &iter) {
++				/*
++				 * Apple gmux: the internal panel belongs to the mux
++				 * and reads "connected" on both GPUs. If this GPU
++				 * drives it, its CRTC is active (checked below).
++				 */
++				if (amdgpu_device_px_is_gmux(adev) &&
++				    list_connector->connector_type == DRM_MODE_CONNECTOR_eDP)
++					continue;
+ 				if (list_connector->status == connector_status_connected) {
+ 					ret = -EBUSY;
+ 					break;
+@@ -2881,7 +2980,15 @@ static int amdgpu_pmops_runtime_suspend(struct device *dev)
+ 	}
+ 
+ 	adev->in_runpm = true;
+-	if (adev->pm.rpm_mode == AMDGPU_RUNPM_PX)
++	/*
++	 * CHANGING makes drm_open() fail with -EINVAL. During a runtime PM
++	 * transition that is pointless: the driver's open does
++	 * pm_runtime_get_sync(), which waits for the transition to finish. With
++	 * the Apple gmux it broke GNOME: mutter opening the GPU while it was
++	 * being runtime resumed (at login, on display hotplug) got EINVAL and
++	 * gave up on it ("Failed to open/reopen gpu").
++	 */
++	if (adev->pm.rpm_mode == AMDGPU_RUNPM_PX && !amdgpu_device_px_is_gmux(adev))
+ 		drm_dev->switch_power_state = DRM_SWITCH_POWER_CHANGING;
+ 
+ 	/*
+@@ -2944,7 +3051,9 @@ static int amdgpu_pmops_runtime_resume(struct device *dev)
+ 		adev->no_hw_access = true;
+ 
+ 	if (adev->pm.rpm_mode == AMDGPU_RUNPM_PX) {
+-		drm_dev->switch_power_state = DRM_SWITCH_POWER_CHANGING;
++		/* see amdgpu_pmops_runtime_suspend() */
++		if (!amdgpu_device_px_is_gmux(adev))
++			drm_dev->switch_power_state = DRM_SWITCH_POWER_CHANGING;
+ 
+ 		/* Only need to handle PCI state in the driver for ATPX
+ 		 * PCI core handles it for _PR3.
+diff --git a/drivers/gpu/drm/amd/amdgpu/gmc_v6_0.c b/drivers/gpu/drm/amd/amdgpu/gmc_v6_0.c
+index b490989..af3f331 100644
+--- a/drivers/gpu/drm/amd/amdgpu/gmc_v6_0.c
++++ b/drivers/gpu/drm/amd/amdgpu/gmc_v6_0.c
+@@ -219,6 +219,7 @@ static void gmc_v6_0_vram_gtt_location(struct amdgpu_device *adev,
+ static void gmc_v6_0_mc_program(struct amdgpu_device *adev)
+ {
+ 	int i, j;
++	u32 tmp;
+ 	struct amdgpu_ip_block *ip_block;
+ 
+ 
+@@ -240,8 +241,6 @@ static void gmc_v6_0_mc_program(struct amdgpu_device *adev)
+ 		dev_warn(adev->dev, "Wait for MC idle timedout !\n");
+ 
+ 	if (adev->mode_info.num_crtc) {
+-		u32 tmp;
+-
+ 		/* Lockout access through VGA aperture*/
+ 		tmp = RREG32(mmVGA_HDP_CONTROL);
+ 		tmp |= VGA_HDP_CONTROL__VGA_MEMORY_DISABLE_MASK;
+@@ -259,6 +258,29 @@ static void gmc_v6_0_mc_program(struct amdgpu_device *adev)
+ 	       adev->gmc.vram_end >> 12);
+ 	WREG32(mmMC_VM_SYSTEM_APERTURE_DEFAULT_ADDR,
+ 	       adev->mem_scratch.gpu_addr >> 12);
++
++	/*
++	 * The VRAM location is taken from MC_VM_FB_LOCATION at init, i.e. from
++	 * whatever the firmware programmed. If the GPU loses power and gets
++	 * re-POSTed by the driver (vga_switcheroo power cycle on dual-GPU Macs,
++	 * S3), the vBIOS may put VRAM somewhere else: on a MacBookPro11,5 the
++	 * EFI places it at 0 while the vBIOS ASIC_Init places it at
++	 * 0xf400000000. Everything the driver set up would then point to the
++	 * wrong addresses and the CP hangs on its first memory access. Restore
++	 * the location the driver is using, as radeon does unconditionally.
++	 */
++	tmp = ((adev->gmc.vram_end >> 24) & 0xFFFF) << 16;
++	tmp |= ((adev->gmc.vram_start >> 24) & 0xFFFF);
++	if (RREG32(mmMC_VM_FB_LOCATION) != tmp) {
++		dev_info(adev->dev,
++			 "VRAM moved (MC_VM_FB_LOCATION 0x%08x, expected 0x%08x), restoring\n",
++			 RREG32(mmMC_VM_FB_LOCATION), tmp);
++		WREG32(mmMC_VM_FB_LOCATION, tmp);
++		WREG32(mmHDP_NONSURFACE_BASE, (adev->gmc.vram_start >> 8));
++		WREG32(mmHDP_NONSURFACE_INFO, (2 << 7) | (1 << 30));
++		WREG32(mmHDP_NONSURFACE_SIZE, 0x3FFFFFFF);
++	}
++
+ 	WREG32(mmMC_VM_AGP_BASE, 0);
+ 	WREG32(mmMC_VM_AGP_TOP, adev->gmc.agp_end >> 22);
+ 	WREG32(mmMC_VM_AGP_BOT, adev->gmc.agp_start >> 22);
+-- 
+2.56.1
+

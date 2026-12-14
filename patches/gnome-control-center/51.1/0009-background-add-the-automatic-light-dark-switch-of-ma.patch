@@ -1,0 +1,210 @@
+From d72a5761fb996c2639761d1c3930ef044a39c1b3 Mon Sep 17 00:00:00 2001
+From: Matteo Bilotta <me@byloth.dev>
+Date: Fri, 6 Nov 2026 20:07:10 +0100
+Subject: [PATCH 09/11] background: add the automatic light/dark switch of
+ mac-daylight
+
+GNOME has no automatic light/dark style. On the MacBookPro11,5 the
+mac-daylight user service follows the real sunrise and sunset: the
+wallpaper fades from its light to its dark image between sunset and the
+end of nautical twilight (and back at dawn), and the dark style is on in
+full night only, from the end of the evening fade to the start of the
+morning one.
+
+Add an "Automatic Switch" row to the Style group of Appearance, below
+the Default/Dark previews, bound to its on/off key
+(io.github.byloth.mac-linux.daylight enabled). Its subtitle gives
+tonight's dark hours ("Dark from 18:11 to 6:04, ..."), read from the
+service over D-Bus (io.github.byloth.MacLinux.Daylight GetTimes, updated
+on its Changed signal), in the user's clock format. The row is shown only
+when the schema is installed and the service is running.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ panels/background/cc-background-panel.blp |   7 ++
+ panels/background/cc-background-panel.c   | 118 ++++++++++++++++++++++
+ 2 files changed, 125 insertions(+)
+
+diff --git a/panels/background/cc-background-panel.blp b/panels/background/cc-background-panel.blp
+index ff2b3fb..17cd9d7 100644
+--- a/panels/background/cc-background-panel.blp
++++ b/panels/background/cc-background-panel.blp
+@@ -114,6 +114,13 @@ template $CcBackgroundPanel: $CcPanel {
+                 }
+               }
+             }
++
++            /* MacBookPro11,5: mac-daylight (shown while it runs): light/dark style and wallpaper follow the sun */
++            Adw.SwitchRow automatic_switch_row {
++              title: _("_Automatic Switch");
++              use-underline: true;
++              visible: false;
++            }
+           }
+ 
+           Adw.PreferencesGroup {
+diff --git a/panels/background/cc-background-panel.c b/panels/background/cc-background-panel.c
+index 85abe06..0260e3f 100644
+--- a/panels/background/cc-background-panel.c
++++ b/panels/background/cc-background-panel.c
+@@ -46,6 +46,12 @@
+ #define INTERFACE_PATH_ID "org.gnome.desktop.interface"
+ #define INTERFACE_COLOR_SCHEME_KEY "color-scheme"
+ #define INTERFACE_ACCENT_COLOR_KEY "accent-color"
++#define INTERFACE_CLOCK_FORMAT_KEY "clock-format"
++
++/* MacBookPro11,5: mac-daylight, the user service that makes the style and the wallpaper follow the sun */
++#define DAYLIGHT_BUS_NAME "io.github.byloth.MacLinux.Daylight"
++#define DAYLIGHT_OBJECT_PATH "/io/github/byloth/MacLinux/Daylight"
++#define DAYLIGHT_SCHEMA "io.github.byloth.mac-linux.daylight"
+ 
+ struct _CcBackgroundPanel {
+     CcPanel parent_instance;
+@@ -66,6 +72,12 @@ struct _CcBackgroundPanel {
+     CcBackgroundPreview *dark_preview;
+     GtkToggleButton *default_toggle;
+     GtkToggleButton *dark_toggle;
++
++    AdwSwitchRow *automatic_switch_row;
++    GSettings *daylight_settings;
++    GCancellable *daylight_cancellable;
++    guint daylight_watch_id;
++    guint daylight_changed_id;
+ };
+ 
+ CC_PANEL_REGISTER (CcBackgroundPanel, cc_background_panel)
+@@ -417,11 +429,114 @@ cc_background_panel_get_help_uri (CcPanel *panel)
+     return "help:gnome-help/look-background";
+ }
+ 
++static char *
++format_daylight_time (CcBackgroundPanel *self, guint64 unix_time)
++{
++    g_autoptr(GDateTime) date_time = g_date_time_new_from_unix_local ((gint64) unix_time);
++
++    if (g_settings_get_enum (self->interface_settings, INTERFACE_CLOCK_FORMAT_KEY) == G_DESKTOP_CLOCK_FORMAT_12H)
++        return g_date_time_format (date_time, "%-l:%M %p");
++    return g_date_time_format (date_time, "%-H:%M");
++}
++
++static void
++daylight_times_cb (GObject *source, GAsyncResult *res, gpointer user_data)
++{
++    g_autoptr(GError) error = NULL;
++    g_autoptr(GVariant) reply = g_dbus_connection_call_finish (G_DBUS_CONNECTION (source), res, &error);
++    g_autofree char *from = NULL;
++    g_autofree char *to = NULL;
++    g_autofree char *subtitle = NULL;
++    CcBackgroundPanel *self;
++    guint64 dawn_start, sunrise, sunset, dusk_end, next_dawn_start;
++
++    if (reply == NULL) {
++        if (!g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
++            g_debug ("Failed to read the daylight times: %s", error->message);
++        return;
++    }
++    self = CC_BACKGROUND_PANEL (user_data);
++
++    g_variant_get (reply, "(ttttt)", &dawn_start, &sunrise, &sunset, &dusk_end, &next_dawn_start);
++    from = format_daylight_time (self, dusk_end);
++    to = format_daylight_time (self, next_dawn_start);
++    /* Translators: the times of full night, when the dark style is on, e.g. "Dark from 18:11 to 6:04, ..." */
++    subtitle = g_strdup_printf (_("Dark from %s to %s, with the background fading at sunset and sunrise"), from, to);
++    adw_action_row_set_subtitle (ADW_ACTION_ROW (self->automatic_switch_row), subtitle);
++}
++
++static void
++refresh_daylight_times (CcBackgroundPanel *self)
++{
++    g_dbus_connection_call (self->connection, DAYLIGHT_BUS_NAME, DAYLIGHT_OBJECT_PATH, DAYLIGHT_BUS_NAME, "GetTimes",
++                            NULL, G_VARIANT_TYPE ("(ttttt)"), G_DBUS_CALL_FLAGS_NO_AUTO_START, -1,
++                            self->daylight_cancellable, daylight_times_cb, self);
++}
++
++static void
++daylight_changed_cb (GDBusConnection *connection, const char *sender_name, const char *object_path,
++                     const char *interface_name, const char *signal_name, GVariant *parameters, gpointer user_data)
++{
++    refresh_daylight_times (CC_BACKGROUND_PANEL (user_data));
++}
++
++static void
++daylight_appeared_cb (GDBusConnection *connection, const char *name, const char *name_owner, gpointer user_data)
++{
++    CcBackgroundPanel *self = CC_BACKGROUND_PANEL (user_data);
++
++    if (self->daylight_settings == NULL)
++        return;
++
++    gtk_widget_set_visible (GTK_WIDGET (self->automatic_switch_row), TRUE);
++    if (self->daylight_changed_id == 0)
++        self->daylight_changed_id =
++            g_dbus_connection_signal_subscribe (self->connection, DAYLIGHT_BUS_NAME, DAYLIGHT_BUS_NAME, "Changed",
++                                                DAYLIGHT_OBJECT_PATH, NULL, G_DBUS_SIGNAL_FLAGS_NONE,
++                                                daylight_changed_cb, self, NULL);
++    refresh_daylight_times (self);
++}
++
++static void
++daylight_vanished_cb (GDBusConnection *connection, const char *name, gpointer user_data)
++{
++    CcBackgroundPanel *self = CC_BACKGROUND_PANEL (user_data);
++
++    gtk_widget_set_visible (GTK_WIDGET (self->automatic_switch_row), FALSE);
++}
++
++static void
++setup_daylight (CcBackgroundPanel *self)
++{
++    GSettingsSchemaSource *source = g_settings_schema_source_get_default ();
++    g_autoptr(GSettingsSchema) schema = source ? g_settings_schema_source_lookup (source, DAYLIGHT_SCHEMA, TRUE)
++                                               : NULL;
++
++    /* the on/off key comes with mac-daylight; without it there is nothing to switch */
++    if (schema == NULL || self->connection == NULL)
++        return;
++
++    self->daylight_settings = g_settings_new (DAYLIGHT_SCHEMA);
++    g_settings_bind (self->daylight_settings, "enabled", self->automatic_switch_row, "active", G_SETTINGS_BIND_DEFAULT);
++    self->daylight_cancellable = g_cancellable_new ();
++    self->daylight_watch_id = g_bus_watch_name_on_connection (self->connection, DAYLIGHT_BUS_NAME,
++                                                              G_BUS_NAME_WATCHER_FLAGS_NONE, daylight_appeared_cb,
++                                                              daylight_vanished_cb, self, NULL);
++}
++
+ static void
+ cc_background_panel_dispose (GObject *object)
+ {
+     CcBackgroundPanel *self = CC_BACKGROUND_PANEL (object);
+ 
++    g_clear_handle_id (&self->daylight_watch_id, g_bus_unwatch_name);
++    if (self->daylight_changed_id != 0)
++        g_dbus_connection_signal_unsubscribe (self->connection, self->daylight_changed_id);
++    self->daylight_changed_id = 0;
++    g_cancellable_cancel (self->daylight_cancellable);
++    g_clear_object (&self->daylight_cancellable);
++    g_clear_object (&self->daylight_settings);
++
+     g_clear_object (&self->settings);
+     g_clear_object (&self->lock_settings);
+     g_clear_object (&self->interface_settings);
+@@ -464,6 +579,7 @@ cc_background_panel_class_init (CcBackgroundPanelClass *klass)
+     gtk_widget_class_bind_template_child (widget_class, CcBackgroundPanel, dark_preview);
+     gtk_widget_class_bind_template_child (widget_class, CcBackgroundPanel, default_toggle);
+     gtk_widget_class_bind_template_child (widget_class, CcBackgroundPanel, dark_toggle);
++    gtk_widget_class_bind_template_child (widget_class, CcBackgroundPanel, automatic_switch_row);
+ 
+     gtk_widget_class_bind_template_callback (widget_class, on_color_scheme_toggle_active_cb);
+     gtk_widget_class_bind_template_callback (widget_class, on_chooser_background_chosen_cb);
+@@ -511,6 +627,8 @@ cc_background_panel_init (CcBackgroundPanel *self)
+     g_signal_connect_object (self->interface_settings, "changed::" INTERFACE_ACCENT_COLOR_KEY,
+                              G_CALLBACK (reload_accent_color_toggles), self, G_CONNECT_SWAPPED);
+ 
++    setup_daylight (self);
++
+     g_dbus_proxy_new_for_bus (G_BUS_TYPE_SESSION, G_DBUS_PROXY_FLAGS_NONE, NULL, "org.gnome.Shell", "/org/gnome/Shell",
+                               "org.gnome.Shell", NULL, got_transition_proxy_cb, self);
+ }
+-- 
+2.56.1
+
