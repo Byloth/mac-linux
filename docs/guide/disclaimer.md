@@ -1,0 +1,41 @@
+# Risks and disclaimer
+
+::: danger No warranty
+Everything in this project is provided **as is, without warranty of any kind**, express or implied. You are
+solely responsible for what you do to your machine. The authors accept no liability for data loss, for a system
+that no longer boots, or for damage to hardware.
+:::
+
+## What can go wrong
+
+- **A system that does not boot.** Several fixes change the kernel, the initramfs or the boot loader's
+  environment. Before any of them, make sure another boot entry that you know works is present and untouched,
+  and that you know how to select it.
+- **Lost work.** Suspend and hibernation are, by nature, tested by making them fail. Save before you try.
+- **Hardware driven differently.** Some fixes switch power rails through the firmware's own methods (the
+  discrete GPU, the Thunderbolt controller, the Wi-Fi module), change codec registers, or raise what the
+  speakers are asked to do. They follow what the machine's original system does, as far as that could be
+  established, but they were verified on a single unit.
+- **Regressions with new versions.** A patch that applies cleanly to a new kernel is not thereby correct for it.
+
+## Scope
+
+- Developed and tested on **one MacBookPro11,5**, firmware 489.0.0.0.0, with Fedora and GNOME. Other
+  distributions will need the build steps adapted.
+- The **MacBookPro11,4** (same generation, Intel graphics only) shares most components; nothing here has been
+  tested on it.
+- Other Mac models: assume nothing applies without checking.
+
+## Working rules worth keeping
+
+These are the rules the work itself followed, and they are good ones to adopt:
+
+1. One change at a time, and a way back for each.
+2. A working boot entry is never touched.
+3. Know what a command run as root does before running it.
+4. If the data contradict the theory, the theory goes.
+
+## Trademarks
+
+Apple, Mac, MacBook Pro, macOS, FaceTime and Thunderbolt are trademarks of their respective owners. This project
+is not affiliated with, endorsed by or supported by Apple, the Fedora Project or Red Hat.

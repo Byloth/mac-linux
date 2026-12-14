@@ -1,0 +1,53 @@
+import { defineConfig } from 'vitepress'
+
+// The site is served from https://<user>.github.io/<repository>/ : the deploy workflow passes the base path
+// and the repository URL, so nothing here depends on the repository's name.
+const base = process.env.DOCS_BASE ?? '/'
+const repo = process.env.DOCS_REPO_URL ?? ''
+
+export default defineConfig({
+  lang: 'en',
+  title: 'Linux on the MacBook Pro 15" (Mid 2015)',
+  description:
+    'Every problem found running Fedora on a MacBookPro11,5, its cause, and the fix: kernel patches, drivers and ' +
+    'user services, with instructions to build everything yourself.',
+  base,
+  cleanUrls: true,
+  lastUpdated: true,
+  themeConfig: {
+    nav: [
+      { text: 'Guide', link: '/guide/introduction' },
+      { text: 'Problems and fixes', link: '/problems/' },
+      { text: 'Roadmap', link: '/roadmap' },
+    ],
+    sidebar: {
+      '/guide/': [
+        {
+          text: 'Start here',
+          items: [
+            { text: 'Introduction', link: '/guide/introduction' },
+            { text: 'Risks and disclaimer', link: '/guide/disclaimer' },
+            { text: 'How this was made', link: '/guide/how-this-was-made' },
+          ],
+        },
+      ],
+      '/problems/': [
+        {
+          text: 'Problems and fixes',
+          items: [
+            { text: 'Overview', link: '/problems/' },
+            { text: 'Hibernation: black screen on resume', link: '/problems/hibernation-wifi-resume' },
+          ],
+        },
+      ],
+    },
+    socialLinks: repo ? [{ icon: 'github', link: repo }] : [],
+    search: { provider: 'local' },
+    editLink: repo ? { pattern: `${repo}/edit/main/docs/:path` } : undefined,
+    footer: {
+      message:
+        'Documentation: CC BY-SA 4.0. Code: GPL-2.0-or-later unless a file says otherwise. ' +
+        'Not affiliated with Apple, Fedora or Red Hat. No warranty.',
+    },
+  },
+})

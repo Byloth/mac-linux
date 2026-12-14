@@ -1,0 +1,7 @@
+node_modules/
+docs/.vitepress/dist/
+docs/.vitepress/cache/
+*.rpm
+*.ko
+*.o
+__pycache__/
