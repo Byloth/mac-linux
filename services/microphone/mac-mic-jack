@@ -10,7 +10,7 @@ import json, subprocess, sys, time
 
 CARD = "PCH"
 NODE = "mac_mic.eq_in"
-CUTS = {1: -2.86, 2: -2.99, 3: -2.86, 4: -2.86, 5: -3.25}     # eq{L,R}N "Gain" in files/mic/mac-mic.conf
+CUTS = {1: -2.86, 2: -2.99, 3: -2.86, 4: -2.86, 5: -3.25}     # eq{L,R}N "Gain" in mac-mic.conf
 
 
 def run(*a):

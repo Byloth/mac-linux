@@ -24,8 +24,9 @@ Outputs shown by GNOME, in this order: our sink "MacBook speakers / headphones" 
 pass-through "Digital output (S/PDIF)" (the labels are in LABELS, English and Italian, chosen by the locale) (GNOME lists outputs in creation order, so both are created here, the
 speakers first; the S/PDIF PCM node itself is hidden too). A WirePlumber rule (51-mac-speakers.conf) runs the analog card without ACP (one node per PCM device) and
 hides PCM 0 (tweeters + headphone jack) and PCM 2 (woofers); this service keeps the ALSA mixer at 0 dB with the
-codec's auto-mute on, and both hidden nodes at 1.0. With headphones plugged in (or split_speakers off) the sink
-switches to plain mode: Music preset only, straight to PCM 0.
+codec's auto-mute on, and both hidden nodes at 1.0. With headphones plugged in, the same graph
+switches its route live: PCM 0 carries the plain signal (Music preset only) and the woofer pair is muted, so
+what is playing is not interrupted. With split_speakers off there is only a plain chain to the analog sink.
 
 Commands:
   mac-speakers run                 build the chain and keep it running (systemd user service)
