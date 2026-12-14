@@ -28,6 +28,7 @@ export default defineConfig({
           items: [
             { text: 'Introduction', link: '/guide/introduction' },
             { text: 'Risks and disclaimer', link: '/guide/disclaimer' },
+            { text: 'Where to start', link: '/guide/where-to-start' },
             { text: 'How this was made', link: '/guide/how-this-was-made' },
           ],
         },

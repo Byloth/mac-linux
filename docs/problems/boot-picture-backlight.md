@@ -13,6 +13,7 @@ login screen, and the brightness of the panel through all of it.
 | [The logo breaks into bands for half a second](#the-logo-breaks-into-bands) | a memory-layout bit decided too early | kernel patch `0002` |
 | [The logo turns orange at shutdown](#the-logo-turns-orange-at-shutdown) | night light's colour correction left on | kernel patch `0001` |
 | [The logo reappears at logout](#the-logo-reappears-at-logout) | the firmware's picture kept in a console buffer | kernel patch `0026` |
+| [The splash theme](#the-splash-theme) | Macs have no logo table for Fedora's theme to use | a theme built by a script |
 | [Brightness: jump at boot, crowded slider](#brightness) | three programs setting it; a linear scale | kernel patch `0006`, configuration |
 | [Five seconds with nothing loading](#five-seconds-with-nothing-loading) | symbol look-ups while a large module loads | kernel patch `0023` |
 
@@ -83,6 +84,13 @@ and not later in the day.
 **Fix.** Kernel patch `0026` (`drm/i915/fbdev: discard the image inherited from the firmware…`) clears it
 once, the first time a program that owned the display closes it. Boot is unchanged; from then on the gap is
 plain black.
+
+## The splash theme
+
+The picture itself, the firmware's logo kept in place with a spinner below it, is a Plymouth theme. It is
+[generated on your machine](https://github.com/Byloth/mac-linux/tree/main/boot/plymouth-theme) by a script: no
+image is distributed, and the firmware's logo is yours to supply. Its README has the three settings in
+`/etc/plymouth/plymouthd.conf` that go with it.
 
 ## Brightness
 

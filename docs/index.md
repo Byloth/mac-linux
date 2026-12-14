@@ -9,6 +9,9 @@ hero:
       text: Read the introduction
       link: /guide/introduction
     - theme: alt
+      text: Where to start
+      link: /guide/where-to-start
+    - theme: alt
       text: Supported models
       link: /models/
     - theme: alt
