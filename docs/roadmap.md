@@ -18,6 +18,9 @@ What is planned for this repository. Nothing here is a promise of a date.
 - **Prior art and other systems**, problem by problem, where there is something documented to cite.
 - **Camera exposure** in ordinary indoor light, which is still darker than it should be.
 - **A switch for the microphone's noise reduction** in GNOME Settings.
+- **Camera driver: rebase onto current upstream.** Our fork starts from facetimehd 0.7.0.1; upstream has since
+  moved to 0.7.2 and has its own versions of several of our fixes. What remains ours (the power management above
+  all) is to be rebased and offered upstream.
 - **Sending the kernel patches upstream.**
 
 - **More models**: a MacBook Air and an iMac of the same period, starting from what the existing work already
