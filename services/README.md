@@ -3,6 +3,9 @@
 Small programs that run in the user's session or as system hooks. Each directory has its own README: what the
 service does, what it needs, and how to install and remove it by hand. None of them is installed by another.
 
+Each directory also has an `install.sh` that performs exactly the steps its README lists (`--remove` undoes
+them). The ones for user services run without root and refuse to run with it.
+
 | Directory | What it does | Runs as |
 | --- | --- | --- |
 | [`auto-brightness`](auto-brightness) | Panel brightness follows the ambient light and learns from corrections | user service |

@@ -26,7 +26,7 @@ drivers do not depend on the distribution.
 | `config/` | Static configuration: udev rules, initramfs options, package exclusions |
 | `gnome-shell-extensions/` | Small GNOME Shell extensions that go with the services |
 | `settings/` | The GSettings schema the services share |
-| `scripts/` | One script per job, documented at its top; nothing installs "everything" |
+| `scripts/` | Scripts that do one job each; every service also has its own `install.sh`. Nothing installs "everything" |
 | `models/` | Data that belongs to one model only |
 | `tests/` | A self-test, feature by feature |
 | `docs/` | The documentation site (VitePress) |
