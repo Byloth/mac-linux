@@ -17,7 +17,9 @@ measured there, the light curve and its thresholds are the ones it uses):
                 together with the screen, i.e. when GNOME dims or blanks it; otherwise after `idle-timeout`
                 seconds without keyboard or pointer input (30 on macOS)
               - when the user turned it all the way down, until the user raises it again
-    fades     350 ms, 500 ms when going off
+    fades     350 ms, 500 ms when going off (keys, idle); changes caused by the light move with the screen's
+              automatic brightness instead: 2 s when the room gets brighter, 5 s when it gets darker, fast at
+              first and gentle at the end, and only when the level would change by a fifth or more
 
 - Backlight: UPower (org.freedesktop.UPower.KbdBacklight, 0..max; applesmc's smc::kbd_backlight underneath),
   which the user may write. GNOME's keys (F5/F6) and its slider go through the same interface.
@@ -49,7 +51,9 @@ DEFAULT_OFFSET = 0.4
 FADE_S = 0.35
 FADE_OFF_S = 0.5
 RAMP_HZ = 30
-DEADBAND = 3           # of max: light changes that move the backlight by less are not followed
+# changes caused by the light: as mac-autobrightness moves the screen
+LIGHT_UP_S, LIGHT_DOWN_S = 2.0, 5.0     # room getting brighter / darker
+LIGHT_HYSTERESIS = 0.20                 # relative change of the level below which the light is not followed
 USER_ACTIVE_MS = 3000  # a foreign change counts as the user's only this soon after input
 OURS_S = 1.5           # values we wrote are recognised for this long
 DIM_MATCH = ("type='method_call',destination='org.gnome.Shell',path='/org/gnome/Shell/Brightness',"
@@ -88,6 +92,7 @@ class KbdBacklight:
         self.idle = False
         self.saturated = False  # switched off by bright light (hysteresis state)
         self.lux = None
+        self.ramp_lux = None    # the light the backlight was last set for
         self.idle_watch = 0
         self.active_watch = 0
         self.dimmed = False     # GNOME has dimmed the screen
@@ -288,25 +293,32 @@ class KbdBacklight:
             return
         was_saturated = self.saturated
         goal = self.target()
-        if why == "light" and goal and self.value and abs(goal - self.value) < DEADBAND and not self.ramp_id:
+        light = why == "light"
+        if light and goal and self.value and abs(goal - self.value) / self.value < LIGHT_HYSTERESIS:
             return
         self.stop_ramp()
         if goal == self.value:
             return
-        start, steps = self.value, max(1, int((FADE_S if goal else FADE_OFF_S) * RAMP_HZ))
-        state = {"i": 0}
+        if light:
+            brighter = self.lux is not None and self.ramp_lux is not None and self.lux > self.ramp_lux
+            seconds = LIGHT_UP_S if brighter else LIGHT_DOWN_S
+        else:
+            seconds = FADE_S if goal else FADE_OFF_S
+        self.ramp_lux = self.lux
+        start, t0 = self.value, time.monotonic()
         if why != "light" or self.saturated != was_saturated:
             log(f"{why}: {start} -> {goal} (offset {self.offset:+.3f}, lux {self.lux}, "
                 f"away {self.idle or self.dimmed or self.blanked}, muted {self.muted}, "
                 f"bright light {self.saturated})")
 
         def step():
-            state["i"] += 1
-            k = state["i"] / steps
+            k = min((time.monotonic() - t0) / seconds, 1.0)
+            if light:
+                k = 1 - (1 - k) ** 3            # fast at first, gentle at the end, like the screen
             v = round(start + (goal - start) * k)
             if v != self.value:
                 self.write(v)
-            if state["i"] >= steps:
+            if k >= 1.0:
                 self.ramp_id = 0
                 return False
             return True

@@ -14,7 +14,10 @@ The keyboard backlight as macOS drives it. GNOME on its own only offers the keys
   and it comes back when the screen does. macOS uses a fixed 30 seconds instead; that is available as a setting.
 - **What you set with the keys is relative to the light**: the backlight keeps following the room from the
   level you chose. Turned all the way down, it stays off until you raise it.
-- Changes are fades: 350 ms, 500 ms when going out.
+- Changes are fades. Those you cause (keys, coming back) take 350 ms, going out 500 ms. Those the light causes
+  move with the screen's automatic brightness ([`auto-brightness`](../auto-brightness)): 2 s when the room
+  gets brighter, 5 s when it gets darker, and only for a change of a fifth or more; macOS uses 350 ms there
+  too.
 
 ## The model
 
