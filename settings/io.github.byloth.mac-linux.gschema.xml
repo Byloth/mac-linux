@@ -22,8 +22,8 @@
     <key name="enabled" type="b">
       <default>true</default>
       <summary>Automatic keyboard backlight</summary>
-      <description>Adjust the keyboard backlight to the ambient light and switch it off when the keyboard and
-        the pointer are not used (mac-kbd-backlight).</description>
+      <description>Adjust the keyboard backlight to the ambient light and switch it off in bright light and when
+        the keyboard and the pointer are not used (mac-kbd-backlight).</description>
     </key>
     <key name="idle-timeout" type="i">
       <range min="0" max="3600"/>
@@ -31,12 +31,18 @@
       <summary>Keyboard backlight off after inactivity</summary>
       <description>Seconds without input after which the keyboard backlight goes out; 0 = never.</description>
     </key>
-    <key name="level" type="d">
-      <range min="0.0" max="1.0"/>
-      <default>0.5</default>
-      <summary>Keyboard backlight level</summary>
-      <description>The level chosen with the keyboard brightness keys (0 = off), before the ambient light is
-        taken into account.</description>
+    <key name="offset" type="d">
+      <range min="-1.0" max="1.0"/>
+      <default>0.4</default>
+      <summary>Keyboard backlight relative to the ambient light</summary>
+      <description>What the keyboard brightness keys set: the difference between the chosen level and the one
+        the ambient light alone would give.</description>
+    </key>
+    <key name="muted" type="b">
+      <default>false</default>
+      <summary>Keyboard backlight switched off by the user</summary>
+      <description>Set when the backlight is turned all the way down with the keys; it then stays off until
+        it is raised again.</description>
     </key>
   </schema>
   <schema id="io.github.byloth.mac-linux.touchpad" path="/io/github/byloth/mac-linux/touchpad/">

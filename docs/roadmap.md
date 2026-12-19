@@ -4,10 +4,7 @@ What is planned for this repository. Nothing here is a promise of a date.
 
 ## In progress
 
-- **Keyboard backlight.** Following the ambient light and going out when idle, with fades. Working with
-  provisional numbers. The behaviour of macOS has since been measured on this machine and differs from the
-  provisional one (there the backlight gets brighter with more light, up to the point where it goes out): the
-  service is to be redone on those figures.
+- Nothing at the moment.
 
 ## Planned
 

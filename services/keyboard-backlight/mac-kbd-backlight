@@ -1,25 +1,32 @@
 #!/usr/bin/python3 -I
 # SPDX-License-Identifier: GPL-2.0-or-later
 """
-mac-kbd-backlight: macOS-like keyboard backlight (MacBookPro11,5).
+mac-kbd-backlight: the keyboard backlight as macOS drives it on the MacBookPro11,5.
 See the documentation (https://byloth.github.io/mac-linux/), "Keyboard backlight".
 
-What macOS does on this machine (with the settings it had there: automatic adjustment on, 30 s of idle time,
-level 0.5): the backlight follows the ambient light (off when the room is bright
-enough to read the keys), goes out after a while without input and comes back at the first key or touch, and
-all the changes are fades. The level the user sets with the keys is kept.
+The model (what macOS does on this machine; the key steps, the hardware scale, the fades and the idle time were
+measured there, the light curve and its thresholds are the ones it uses):
+
+    ambient(lux)  a 9-point curve, 0 at 0 lux to 1 at 300 lux: MORE backlight with more light, since a lit room
+                  washes a dim backlight out
+    P = clamp(ambient + offset, 0.001, 1)         offset = what the user chose with the keys, relative to the light
+    backlight = 200 + 3891 x P  of 4091           i.e. never below about 5 % while lit
+    off       - in bright light: when ambient rises above 0.832 (about 160 lux) the keys can be read without it;
+                back on below 0.766 (about 110 lux)
+              - after `idle-timeout` seconds without keyboard or pointer input (30 on macOS), until the next input
+              - when the user turned it all the way down, until the user raises it again
+    fades     350 ms, 500 ms when going off
 
 - Backlight: UPower (org.freedesktop.UPower.KbdBacklight, 0..max; applesmc's smc::kbd_backlight underneath),
   which the user may write. GNOME's keys (F5/F6) and its slider go through the same interface.
-- Light: iio-sensor-proxy (lux), as mac-autobrightness.
+- Light: iio-sensor-proxy (lux), as mac-autobrightness; the sensor reports the same lux macOS works with.
 - Idle: the session's idle monitor (org.gnome.Mutter.IdleMonitor), i.e. keyboard and pointer input.
-- target = user level x ambient factor, or 0 while idle. The ambient factor is 1 up to LUX_FULL and falls
-  linearly to 0 at LUX_OFF (PROVISIONAL numbers: the real macOS curve is to be measured); to
-  come back on after having been switched off by the light, the light has to drop below LUX_OFF * HYST.
-- A change of the backlight that is not ours, while the user is active, is the user's (keys or slider): it
-  becomes the new level. Setting it to zero keeps the backlight off until the user raises it again.
-- Settings: io.github.byloth.mac-linux.kbd-backlight (enabled, idle-timeout in seconds with 0 = never,
-  level 0..1). Without the schema: enabled, 30 s, level from the backlight at start.
+- A change of the backlight that is not ours, while the user is active, is the user's (keys or slider): the offset
+  is set so that the model gives that level in the present light. While the light keeps the backlight off, the
+  keys do nothing, as on macOS. A foreign change with nobody at the machine (GNOME lights the keyboard when it
+  dims the screen) is undone.
+- Settings: io.github.byloth.mac-linux.kbd-backlight (enabled; idle-timeout in seconds, 0 = never; offset;
+  muted). Without the schema: enabled, 30 s, offset from the backlight found at start.
 """
 import sys
 import time
@@ -29,19 +36,32 @@ gi.require_version("Gio", "2.0")
 from gi.repository import Gio, GLib  # noqa: E402
 
 SCHEMA = "io.github.byloth.mac-linux.kbd-backlight"
-LUX_FULL = 40.0        # PROVISIONAL: full level up to here
-LUX_OFF = 200.0        # PROVISIONAL: off from here up
-HYST = 0.8             # off -> on again only below LUX_OFF * HYST
-FADE_IN_S = 0.4
-FADE_OUT_S = 1.5
-FADE_LIGHT_S = 2.0     # changes caused by the light
+CURVE = ((0, 0.0), (5, 0.13), (10, 0.21), (15, 0.33), (50, 0.62), (75, 0.71), (100, 0.75), (125, 0.79), (300, 1.0))
+LEVEL_MIN, LEVEL_MAX = 200, 4091    # the hardware scale: lit levels start at LEVEL_MIN
+SAT_HIGH, SAT_LOW = 0.832, 0.766    # ambient above/below which bright light switches the backlight off/on
+DEFAULT_OFFSET = 0.4
+FADE_S = 0.35
+FADE_OFF_S = 0.5
 RAMP_HZ = 30
+DEADBAND = 3           # of max: light changes that move the backlight by less are not followed
 USER_ACTIVE_MS = 3000  # a foreign change counts as the user's only this soon after input
 OURS_S = 1.5           # values we wrote are recognised for this long
 
 
 def log(msg):
     print(msg, flush=True)
+
+
+def ambient(lux):
+    """macOS's lux -> ambient curve, linear between the points"""
+    if lux is None:
+        return 0.0
+    if lux >= CURVE[-1][0]:
+        return 1.0
+    for (x0, y0), (x1, y1) in zip(CURVE, CURVE[1:]):
+        if lux <= x1:
+            return y0 + (y1 - y0) * (max(lux, x0) - x0) / (x1 - x0)
+    return 1.0
 
 
 class KbdBacklight:
@@ -55,27 +75,13 @@ class KbdBacklight:
         self.value = self.kbd.call_sync("GetBrightness", None, 0, -1, None).unpack()[0]
         if self.max <= 0:
             raise GLib.Error("no keyboard backlight")
-        self.settings = None
-        source = Gio.SettingsSchemaSource.get_default()
-        if source is not None and source.lookup(SCHEMA, True) is not None:
-            self.settings = Gio.Settings.new(SCHEMA)
-            self.settings.connect("changed", self.on_settings)
-        self.read_settings()
-        if self.settings is None:
-            self.level = self.value / self.max or 0.5
         self.recent = {}        # values we wrote -> time
         self.ramp_id = 0
         self.idle = False
-        self.light_off = False  # switched off by the ambient light (hysteresis state)
+        self.saturated = False  # switched off by bright light (hysteresis state)
         self.lux = None
         self.idle_watch = 0
         self.active_watch = 0
-        self.kbd.connect("g-signal", self.on_kbd_signal)
-        self.monitor = Gio.DBusProxy.new_sync(self.bus, 0, None, "org.gnome.Mutter.IdleMonitor",
-                                              "/org/gnome/Mutter/IdleMonitor/Core",
-                                              "org.gnome.Mutter.IdleMonitor", None)
-        self.monitor.connect("g-signal", self.on_monitor_signal)
-        self.arm_idle()
         self.sensor = Gio.DBusProxy.new_sync(self.sysbus, 0, None, "net.hadess.SensorProxy",
                                              "/net/hadess/SensorProxy", "net.hadess.SensorProxy", None)
         self.sensor.connect("g-properties-changed", self.on_sensor_props)
@@ -83,9 +89,47 @@ class KbdBacklight:
         v = self.sensor.get_cached_property("LightLevel")
         if v is not None:
             self.lux = float(v.unpack())
-        log(f"start: backlight {self.value}/{self.max}, level {self.level:.2f}, idle timeout {self.idle_timeout} s, "
-            f"lux {self.lux}, enabled {self.enabled}")
-        self.update("start", FADE_IN_S)
+        self.settings = None
+        source = Gio.SettingsSchemaSource.get_default()
+        schema = source.lookup(SCHEMA, True) if source is not None else None
+        if schema is not None and schema.has_key("offset"):
+            self.settings = Gio.Settings.new(SCHEMA)
+            self.settings.connect("changed", self.on_settings)
+        self.offset, self.muted = DEFAULT_OFFSET, False
+        self.read_settings()
+        if self.settings is None or self.settings.get_user_value("offset") is None:
+            # first run: keep what the user had
+            if self.value > 0:
+                self.offset = self.percentage(self.value) - self.amb()
+                self.save()
+        self.kbd.connect("g-signal", self.on_kbd_signal)
+        self.monitor = Gio.DBusProxy.new_sync(self.bus, 0, None, "org.gnome.Mutter.IdleMonitor",
+                                              "/org/gnome/Mutter/IdleMonitor/Core",
+                                              "org.gnome.Mutter.IdleMonitor", None)
+        self.monitor.connect("g-signal", self.on_monitor_signal)
+        self.arm_idle()
+        log(f"start: backlight {self.value}/{self.max}, offset {self.offset:+.3f}, muted {self.muted}, "
+            f"idle timeout {self.idle_timeout} s, lux {self.lux}, enabled {self.enabled}")
+        self.update("start")
+
+    # --- the model ------------------------------------------------------------------------------------
+    def amb(self):
+        return ambient(self.lux) or 0.001
+
+    def percentage(self, value):
+        """the P that gives this backlight value"""
+        return min(1.0, max(0.0, (value / self.max * LEVEL_MAX - LEVEL_MIN) / (LEVEL_MAX - LEVEL_MIN)))
+
+    def target(self):
+        a = ambient(self.lux)
+        if self.saturated:
+            self.saturated = a >= SAT_LOW
+        elif a > SAT_HIGH:
+            self.saturated = True
+        if self.idle or self.muted or self.saturated:
+            return 0
+        p = min(1.0, max(0.001, self.amb() + self.offset))
+        return max(1, round(self.max * (LEVEL_MIN + (LEVEL_MAX - LEVEL_MIN) * p) / LEVEL_MAX))
 
     # --- settings -------------------------------------------------------------------------------------
     def read_settings(self):
@@ -93,22 +137,27 @@ class KbdBacklight:
         self.enabled = s.get_boolean("enabled") if s else True
         self.idle_timeout = s.get_int("idle-timeout") if s else 30
         if s:
-            self.level = min(1.0, max(0.0, s.get_double("level")))
+            self.offset = s.get_double("offset")
+            self.muted = s.get_boolean("muted")
 
     def on_settings(self, settings, key):
-        old = (self.enabled, self.idle_timeout)
+        old = self.idle_timeout
         self.read_settings()
-        if key == "idle-timeout" and self.idle_timeout != old[1]:
+        if key == "idle-timeout" and self.idle_timeout != old:
             self.arm_idle()
         if key == "enabled" and not self.enabled:
             self.stop_ramp()        # hands off: the backlight stays where it is, GNOME's keys work as usual
             log("disabled")
             return
-        self.update(f"setting {key}", FADE_IN_S)
+        self.update(f"setting {key}")
 
-    def save_level(self):
-        if self.settings and abs(self.settings.get_double("level") - self.level) > 0.004:
-            self.settings.set_double("level", round(self.level, 3))
+    def save(self):
+        if not self.settings:
+            return
+        if abs(self.settings.get_double("offset") - self.offset) > 0.002:
+            self.settings.set_double("offset", round(self.offset, 3))
+        if self.settings.get_boolean("muted") != self.muted:
+            self.settings.set_boolean("muted", self.muted)
 
     # --- idle -----------------------------------------------------------------------------------------
     def arm_idle(self):
@@ -129,11 +178,11 @@ class KbdBacklight:
             self.idle = True
             # one-shot watch: fires at the next input
             self.active_watch = self.monitor.call_sync("AddUserActiveWatch", None, 0, -1, None).unpack()[0]
-            self.update("idle", FADE_OUT_S)
+            self.update("idle")
         elif wid == self.active_watch:
             self.active_watch = 0
             self.idle = False
-            self.update("input", FADE_IN_S)
+            self.update("input")
 
     def user_active(self):
         try:
@@ -145,31 +194,9 @@ class KbdBacklight:
     def on_sensor_props(self, proxy, changed, invalidated):
         if "LightLevel" in changed.keys():
             self.lux = float(changed["LightLevel"])
-            self.update("light", FADE_LIGHT_S)
-
-    def ambient_factor(self):
-        if self.lux is None:
-            return 1.0
-        if self.light_off:
-            if self.lux >= LUX_OFF * HYST:
-                return 0.0
-            self.light_off = False
-        if self.lux >= LUX_OFF:
-            self.light_off = True
-            return 0.0
-        if self.lux <= LUX_FULL:
-            return 1.0
-        return 1.0 - (self.lux - LUX_FULL) / (LUX_OFF - LUX_FULL)
+            self.update("light")
 
     # --- backlight ------------------------------------------------------------------------------------
-    def target(self):
-        if self.idle:
-            return 0
-        f = self.ambient_factor()
-        if f <= 0 or self.level <= 0:
-            return 0
-        return max(1, round(self.level * f * self.max))     # dimmed by the light, but not off
-
     def write(self, v):
         v = int(min(self.max, max(0, v)))
         now = time.monotonic()
@@ -183,17 +210,21 @@ class KbdBacklight:
             GLib.source_remove(self.ramp_id)
             self.ramp_id = 0
 
-    def update(self, why, seconds):
+    def update(self, why):
         if not self.enabled:
             return
+        was_saturated = self.saturated
         goal = self.target()
+        if why == "light" and goal and self.value and abs(goal - self.value) < DEADBAND and not self.ramp_id:
+            return
         self.stop_ramp()
         if goal == self.value:
             return
-        start, steps = self.value, max(1, int(seconds * RAMP_HZ))
+        start, steps = self.value, max(1, int((FADE_S if goal else FADE_OFF_S) * RAMP_HZ))
         state = {"i": 0}
-        if why != "light":
-            log(f"{why}: {start} -> {goal} (level {self.level:.2f}, lux {self.lux}, idle {self.idle})")
+        if why != "light" or self.saturated != was_saturated:
+            log(f"{why}: {start} -> {goal} (offset {self.offset:+.3f}, lux {self.lux}, idle {self.idle}, "
+                f"muted {self.muted}, bright light {self.saturated})")
 
         def step():
             state["i"] += 1
@@ -217,29 +248,33 @@ class KbdBacklight:
         if v == self.value or not self.enabled:
             self.value = v
             return
-        # not ours: the keys or the slider if the user is at the machine, otherwise something else
-        # (GNOME switching the backlight off and on around the screen blanking): then just follow it
+        # not ours: the keys or the slider if the user is at the machine, otherwise something else (GNOME lights
+        # the keyboard at its own level when it dims the screen, and switches it off and on around the blanking)
         self.stop_ramp()
         self.value = v
         if not self.user_active():
-            # GNOME lights the keyboard at its own dim level when it dims the screen: while idle that is not
-            # wanted (seen: the backlight came back on with the screen dimming and stayed on)
-            self.update("foreign change", FADE_OUT_S)
+            self.update("foreign change")
             return
-        f = self.ambient_factor()
-        self.level = min(1.0, v / self.max / f) if f > 0 else (0.0 if v == 0 else self.level)
-        log(f"user: backlight {v}/{self.max} -> level {self.level:.2f} (lux {self.lux})")
-        self.save_level()
+        if self.saturated:
+            log(f"user: backlight {v}/{self.max} ignored, the light is bright enough (lux {self.lux})")
+            self.update("bright light")
+            return
+        self.muted = v == 0
+        if not self.muted:
+            self.offset = self.percentage(v) - self.amb()
+        log(f"user: backlight {v}/{self.max} -> offset {self.offset:+.3f}, muted {self.muted} (lux {self.lux})")
+        self.save()
 
 
 def main():
     loop = GLib.MainLoop()
     try:
-        KbdBacklight()
+        app = KbdBacklight()    # keep it referenced for the life of the loop
     except GLib.Error as e:
         log(f"startup failed: {e.message}")
         return 1
     loop.run()
+    del app
     return 0
 
 
