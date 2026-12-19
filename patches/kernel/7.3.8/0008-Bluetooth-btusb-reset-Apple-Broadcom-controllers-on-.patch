@@ -1,7 +1,7 @@
 From 8c8783dfe0825e979acb510011176401a8422c66 Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Sun, 1 Nov 2026 21:04:15 +0100
-Subject: [PATCH 08/32] Bluetooth: btusb: reset Apple Broadcom controllers on
+Subject: [PATCH 08/33] Bluetooth: btusb: reset Apple Broadcom controllers on
  command timeout
 
 On a MacBookPro11,5 (05ac:8290, BCM20703A1) about one boot in five the

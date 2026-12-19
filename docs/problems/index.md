@@ -13,8 +13,8 @@ only there.
 | Graphics | [Boot picture and backlight](./boot-picture-backlight) | splash in text mode, distorted or tinted logo, brightness scale | kernel patches, configuration |
 | Power | [Idle power](./idle-power) | 15 W at idle where macOS draws 9: framebuffer compression, the Thunderbolt controller | kernel patches, a mutter patch |
 | Power | [Battery and power profiles](./battery-power-profiles) | charge limit, a false overheating notice, a profile per power source | kernel patches, a TuneD patch, a service |
-| Sound | [Speakers and headphones](./speakers) | thin sound, volume curve, clicks, headphones | kernel patches, a service |
-| Sound | [Internal microphone](./microphone) | clipping, noise; a start-up thump (open) | a service |
+| Sound | [Speakers and headphones](./speakers) | thin sound, volume curve, a thump at the start, clicks, headphones | kernel patches, a service |
+| Sound | [Internal microphone](./microphone) | clipping, noise, a thump at the start of a recording | a service, a kernel patch |
 | Sound | [Headset](./headset) | microphone and buttons of a headset not recognised | kernel patch |
 | Camera | [Camera](./camera) | frozen picture, always powered, orange tint, dark in room light (partly open) | the driver fork |
 | Radios | [Wi-Fi](./wifi) | overview; the problems are around sleep | kernel patches |
@@ -25,11 +25,11 @@ only there.
 
 - [A display connected at power-on](./external-displays#display-connected-at-power-on): the boot picture is
   wrong.
-- [A thump at the start of a recording](./microphone#a-thump-at-the-start-of-a-recording).
 - [The camera is darker than under macOS in ordinary indoor light](./camera#still-darker-in-ordinary-indoor-light).
 - [Four suspends that never came back](./suspend-resume#not-explained) in November, cause not established,
   not seen since.
-- A rare [click when playback starts](./speakers#clicks).
+- Occasional short [clicks at play or pause](./speakers#thump-clicks-and-noise), and a small click that remains
+  at the start of a recording.
 
 Planned work is on the [roadmap](/roadmap).
 

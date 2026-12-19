@@ -1,7 +1,7 @@
 From 865d5796adfa52426e1d2b48a68a71ffbb752688 Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Wed, 25 Nov 2026 00:31:29 +0100
-Subject: [PATCH 28/32] drm/i915/fbc: enable FBC by default on the Haswell
+Subject: [PATCH 28/33] drm/i915/fbc: enable FBC by default on the Haswell
  MacBookPro11,4/11,5
 
 i915 enables FBC by default on Broadwell and on display version 9 and

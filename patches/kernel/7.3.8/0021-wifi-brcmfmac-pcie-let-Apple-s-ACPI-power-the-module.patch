@@ -1,7 +1,7 @@
 From 73adda3db6d6e2a64243a56ba13ee908caaa135e Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Tue, 10 Nov 2026 18:17:50 +0100
-Subject: [PATCH 21/32] wifi: brcmfmac: pcie: let Apple's ACPI power the module
+Subject: [PATCH 21/33] wifi: brcmfmac: pcie: let Apple's ACPI power the module
  off across sleep
 
 On Intel Macs the ACPI tables can power the Wi-Fi module off while its

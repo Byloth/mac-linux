@@ -1,7 +1,7 @@
 From 8710a596fefe6b9ade7b29b1adb1d0be1b5f2de9 Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Mon, 2 Nov 2026 16:27:41 +0100
-Subject: [PATCH 11/32] Bluetooth: btusb: hand Apple Broadcom controllers back
+Subject: [PATCH 11/33] Bluetooth: btusb: hand Apple Broadcom controllers back
  in HID emulation mode at shutdown
 
 At shutdown and reboot, macOS puts the controller back into HID

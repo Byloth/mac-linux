@@ -1,7 +1,7 @@
 From fa3ca9e8f80dcd162459a50eb5029f958871d379 Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Thu, 26 Nov 2026 16:44:11 +0100
-Subject: [PATCH 30/32] thunderbolt: runtime suspend the host controller of
+Subject: [PATCH 30/33] thunderbolt: runtime suspend the host controller of
  Macs that can power it down
 
 Thunderbolt 1 and 2 host controllers are never runtime suspended. On

@@ -1,7 +1,7 @@
 From 975a6cc0aff19e5cf59c220af9ea1f6c09c38bae Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Wed, 11 Nov 2026 15:05:59 +0100
-Subject: [PATCH 24/32] drm/amd/display: do not power-sequence an eDP panel
+Subject: [PATCH 24/33] drm/amd/display: do not power-sequence an eDP panel
  that is muxed to another GPU
 
 On Apple gmux machines the internal panel, with its AUX channel, is muxed

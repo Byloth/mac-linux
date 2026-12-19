@@ -1,7 +1,7 @@
 From cc50770d5c57304ae028b02c0cffd37f1b744338 Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Sat, 7 Nov 2026 18:28:49 +0100
-Subject: [PATCH 19/32] hwmon: applesmc: add a battery charge limit through
+Subject: [PATCH 19/33] hwmon: applesmc: add a battery charge limit through
  BCLM
 
 Expose the SMC key BCLM (charge limit in percent, 20-100) as charge_control_end_threshold

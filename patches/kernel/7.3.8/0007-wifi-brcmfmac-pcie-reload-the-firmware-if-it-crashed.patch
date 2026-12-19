@@ -1,7 +1,7 @@
 From 673bb0a702da717c58b31cbcdd1f69337e94c2ff Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Sun, 1 Nov 2026 20:01:38 +0100
-Subject: [PATCH 07/32] wifi: brcmfmac: pcie: reload the firmware if it crashed
+Subject: [PATCH 07/33] wifi: brcmfmac: pcie: reload the firmware if it crashed
  during suspend
 
 brcmf_pcie_pm_leave_D3() takes the hot resume path whenever the PCIe2

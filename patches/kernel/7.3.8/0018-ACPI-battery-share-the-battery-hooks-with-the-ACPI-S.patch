@@ -1,7 +1,7 @@
 From 69d4b9a319f90ea9a3883106eb5d91fabb248d19 Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Sat, 7 Nov 2026 18:28:07 +0100
-Subject: [PATCH 18/32] ACPI: battery: share the battery hooks with the ACPI
+Subject: [PATCH 18/33] ACPI: battery: share the battery hooks with the ACPI
  SBS driver
 
 Move the battery hook list into battery_hooks.c (CONFIG_ACPI_BATTERY_HOOKS, selected by

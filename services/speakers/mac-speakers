@@ -477,11 +477,12 @@ def headphones():
 
 def alsa_mixer():
     """no ACP: nothing sets mixer paths on jack events. Outputs at 0 dB, codec auto-mute on (headphones mute both
-    speaker pairs), S/PDIF on; Master follows our sink's volume (codec_volume)"""
+    speaker pairs); the optical output is switched by spdif_switch(); Master follows our sink's volume
+    (codec_volume)"""
     for c in ("Headphone", "Speaker", "Bass Speaker", "PCM"):
         run("amixer", "-q", "-c", CARD, "sset", c, "100%", "unmute")
     run("amixer", "-q", "-c", CARD, "sset", "Auto-Mute Mode", "Enabled")
-    run("amixer", "-q", "-c", CARD, "sset", "IEC958", "unmute")
+    spdif_switch(force=True)
     codec_volume(force=True)
 
 
@@ -509,11 +510,27 @@ def codec_volume(force=False):
             run("amixer", "-q", "-c", CARD, "sset", "Master", "0", "mute")
 
 
+_spdif = {"on": None}
+
+
+def spdif_switch(force=False):
+    """The optical transmitter (the red light inside the headphone socket) only while something plays to the
+    digital output, as macOS does; otherwise it is lit whenever the codec is awake. The codec's IEC958 switch
+    turns the transmitter's pin on and off."""
+    on = any(len(f) > 1 and f[1] == SPDIF_SINK and f[-1] == "RUNNING"
+             for f in (line.split("\t") for line in run("pactl", "list", "sinks", "short").stdout.splitlines()))
+    if on != _spdif["on"] or force:
+        _spdif["on"] = on
+        run("amixer", "-q", "-c", CARD, "sset", "IEC958", "unmute" if on else "mute")
+
+
 def watch_volume():
-    """follow volume and mute changes of our sink (pactl subscribe), in a thread"""
+    """follow our sink's volume and mute, and the use of the digital output (pactl subscribe), in a thread"""
     while True:
         p = subprocess.Popen(["pactl", "subscribe"], stdout=subprocess.PIPE, text=True)
         for line in p.stdout:
+            if "on sink" in line:              # sinks and sink inputs: a stream started, stopped or moved
+                spdif_switch()
             if "on sink #" in line and "change" in line:
                 codec_volume()
         p.wait()

@@ -1,7 +1,7 @@
 From 085ea6c46a79e3c456d01eba09456112d9bb3e3a Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Sun, 1 Nov 2026 16:35:14 +0100
-Subject: [PATCH 02/32] drm/i915/gt: preserve the BIOS swizzle setting from the
+Subject: [PATCH 02/33] drm/i915/gt: preserve the BIOS swizzle setting from the
  start on gen6/7
 
 preserve_bios_swizzle is set by the initial plane setup, after

@@ -1,7 +1,7 @@
 From ea6b93c257bae86b9b6c1fa5512ccd6613932bd3 Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Sun, 1 Nov 2026 16:35:14 +0100
-Subject: [PATCH 06/32] platform/x86: apple-gmux: MacBookPro11,5 fixes
+Subject: [PATCH 06/33] platform/x86: apple-gmux: MacBookPro11,5 fixes
 
 - Wait for the discrete GPU to be ready after powering it on.
 - Runtime PM friendly resume: power the dGPU back only if the PM core needs it.

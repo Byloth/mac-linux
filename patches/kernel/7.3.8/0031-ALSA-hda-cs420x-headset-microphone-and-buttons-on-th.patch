@@ -1,7 +1,7 @@
 From 6a0f860c8600c9c89602677272bb7be6ab694b57 Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Wed, 9 Dec 2026 20:13:33 +0100
-Subject: [PATCH 31/32] ALSA: hda/cs420x: headset microphone and buttons on the
+Subject: [PATCH 31/33] ALSA: hda/cs420x: headset microphone and buttons on the
  MacBookPro11,4/11,5
 
 A 4-pole headset plugged into these machines is taken for plain

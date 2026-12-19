@@ -1,7 +1,7 @@
 From 65bf4e75c05542598b980fecbf2ecac5101bfec5 Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Tue, 17 Nov 2026 22:20:59 +0100
-Subject: [PATCH 27/32] hwmon: applesmc: clear the SMC's latched wake events on
+Subject: [PATCH 27/33] hwmon: applesmc: clear the SMC's latched wake events on
  resume
 
 On the MacBookPro11,4/11,5 the SMC latches the events that woke the machine

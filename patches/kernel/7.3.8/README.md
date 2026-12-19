@@ -39,12 +39,13 @@ Verified on: MacBookPro11,5.
 | [`0030`](0030-thunderbolt-runtime-suspend-the-host-controller-of-M.patch) | thunderbolt: runtime suspend the host controller of Macs that can power it down |  |
 | [`0031`](0031-ALSA-hda-cs420x-headset-microphone-and-buttons-on-th.patch) | ALSA: hda/cs420x: headset microphone and buttons on the MacBookPro11,4/11,5 |  |
 | [`0032`](0032-wifi-brcmfmac-pcie-take-the-device-down-for-hibernat.patch) | wifi: brcmfmac: pcie: take the device down for hibernation and probe it again |  |
+| [`0033`](0033-ALSA-hda-cs420x-no-thump-when-the-codec-wakes-up-on-.patch) | ALSA: hda/cs420x: no thump when the codec wakes up on the MacBookPro11,4/11,5 |  |
 
 Two patches are other people's work, carried here because this machine needs them; their authorship and
 sign-offs are kept as they were posted.
 
 Areas, roughly: `0001`–`0004`, `0012`, `0015`, `0016`, `0024`–`0026`, `0028` graphics (the discrete GPU behind
-the graphics switch, the panel link, framebuffer compression); `0005`, `0013`, `0014`, `0031` audio; `0006` the
+the graphics switch, the panel link, framebuffer compression); `0005`, `0013`, `0014`, `0031`, `0033` audio; `0006` the
 graphics switch and the backlight; `0007`, `0020`, `0021`, `0032` Wi-Fi; `0008`, `0011`, `0022` Bluetooth; `0009`,
 `0010`, `0027` suspend and resume; `0017`–`0019` battery; `0023` tracing; `0029`, `0030` Thunderbolt.
 

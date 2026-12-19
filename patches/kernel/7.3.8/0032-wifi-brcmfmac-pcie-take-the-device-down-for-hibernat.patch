@@ -1,7 +1,7 @@
 From f19c9e02557f4849964e45c8af00542a08ec53da Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Fri, 11 Dec 2026 11:31:20 +0100
-Subject: [PATCH 32/32] wifi: brcmfmac: pcie: take the device down for
+Subject: [PATCH 32/33] wifi: brcmfmac: pcie: take the device down for
  hibernation and probe it again
 
 The driver uses its suspend and resume handlers for hibernation as well:

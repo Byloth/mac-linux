@@ -1,7 +1,7 @@
 From f5872e39855ebb6c6cd1e92a4241fa3a78beb826 Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Thu, 26 Nov 2026 16:43:39 +0100
-Subject: [PATCH 29/32] PCI: power the Thunderbolt controller of Macs down at
+Subject: [PATCH 29/33] PCI: power the Thunderbolt controller of Macs down at
  run time
 
 On Macs with a Thunderbolt 1 or 2 controller the controller is always

@@ -4,20 +4,22 @@ What is planned for this repository. Nothing here is a promise of a date.
 
 ## In progress
 
-- **Microphone start-up thump.** The first second of a recording made after the audio codec has been asleep
-  starts at full scale and decays. A fix in the codec driver exists and is being tested.
 - **Keyboard backlight.** Following the ambient light and going out when idle, with fades. Working with
-  provisional numbers; the thresholds are to be replaced with measured ones.
+  provisional numbers. The behaviour of macOS has since been measured on this machine and differs from the
+  provisional one (there the backlight gets brighter with more light, up to the point where it goes out): the
+  service is to be redone on those figures.
 
 ## Planned
 
 - **A display connected at power-on**: the boot picture on the right screen at the right scale.
-- **The rare click when playback starts** on the speakers.
+- **A small click at the start of a recording** after silence, the remainder of what used to be a full-scale
+  thump; and occasional short clicks at play or pause that have not been pinned down.
 
 - **Prior art and other systems**, problem by problem: a survey of other reports, workarounds and how other
   systems behave, where there is something documented to cite. The pages currently name only the work that was
   actually used.
-- **Camera exposure** in ordinary indoor light, which is still darker than it should be.
+- **Camera exposure** in ordinary indoor light, which is still darker than it should be. Measured since: macOS
+  exposes for the detected face; the driver has to make the camera's processor do the same.
 - **A switch for the microphone's noise reduction** in GNOME Settings.
 - **Camera driver: rebase onto current upstream.** Our fork starts from facetimehd 0.7.0.1; upstream has since
   moved to 0.7.2 and has its own versions of several of our fixes. What remains ours (the power management above

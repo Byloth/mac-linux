@@ -8,7 +8,7 @@ patches in this repository. This section shows how.
 
 | Component | Needed for | How it is delivered here |
 | --- | --- | --- |
-| Kernel | almost everything | [`patches/kernel`](https://github.com/Byloth/mac-linux/tree/main/patches/kernel), 32 patches |
+| Kernel | almost everything | [`patches/kernel`](https://github.com/Byloth/mac-linux/tree/main/patches/kernel), 33 patches |
 | mutter | touchpad speeds, framebuffer compression on the panel | 3 patches |
 | GNOME Shell | "Hibernate" in the menus, a lock-screen fix | 3 patches |
 | GNOME Settings | the rows for brightness, speakers, battery, appearance | 11 patches |

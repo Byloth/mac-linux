@@ -114,10 +114,15 @@ Compared with macOS in four scenes, with the same statistics computed on both:
 | Dark | 2 | 3 | equal |
 
 In the second scene, the ordinary one, macOS exposes more: the face is lit and the wall behind clips, where
-Linux keeps a middle value and leaves the face in shadow. Refuted so far: a different gain limit (the third
-scene reaches the same limit), a different output range, a different sensor mode. What remains is a guess:
-macOS may be metering on the detected face, which may need a per-frame metadata buffer that this driver does
-not provide. Not proven.
+Linux keeps a middle value and leaves the face in shadow. Refuted: a different gain limit (the third scene
+reaches the same limit), a different output range, a different sensor mode.
+
+The cause has since been measured on macOS, in the same scene with and without a person in the frame: **macOS
+exposes for the face.** With the chair empty its picture has the same brightness as Linux's (mean 88 to 90);
+with a person it raises the gain until the face is properly exposed (mean 120), within one to three frames of
+detecting it. In front of a strong lamp the same mechanism lowers the exposure. On Linux the picture is the
+same with or without a face, so the camera's processor is either not detecting faces or not using them for the
+exposure. What the driver has to give it for that is the open part.
 
 Two smaller differences: the camera's temporal noise filter appears somewhat weaker than on macOS, and
 shadows carry a little less colour.

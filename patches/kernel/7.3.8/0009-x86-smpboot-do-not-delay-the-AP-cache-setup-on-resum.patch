@@ -1,7 +1,7 @@
 From 07b58fb372714bfe50e652214a528c1a5c0bb0da Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Mon, 2 Nov 2026 10:45:50 +0100
-Subject: [PATCH 09/32] x86/smpboot: do not delay the AP cache setup on resume
+Subject: [PATCH 09/33] x86/smpboot: do not delay the AP cache setup on resume
  on MacBookPro11,5
 
 On resume from S3, arch_thaw_secondary_cpus_begin() delays the MTRR/PAT

@@ -1,7 +1,7 @@
 From 8e63bc97f7506f5d42f62f11ce858a3712aaec99 Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Sun, 1 Nov 2026 16:35:14 +0100
-Subject: [PATCH 05/32] ALSA: hda/intel: keep the dGPU HDMI audio off across
+Subject: [PATCH 05/33] ALSA: hda/intel: keep the dGPU HDMI audio off across
  system sleep
 
 The HDMI audio function of a dGPU powered off by vga_switcheroo (D3cold) has

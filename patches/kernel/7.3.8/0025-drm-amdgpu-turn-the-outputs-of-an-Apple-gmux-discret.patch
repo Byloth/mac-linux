@@ -1,7 +1,7 @@
 From b23f799bb4a058b425fffe0940c1e048acce242f Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Tue, 17 Nov 2026 19:35:12 +0100
-Subject: [PATCH 25/32] drm/amdgpu: turn the outputs of an Apple gmux discrete
+Subject: [PATCH 25/33] drm/amdgpu: turn the outputs of an Apple gmux discrete
  GPU off at the last close
 
 An Apple gmux discrete GPU whose panel is muxed to the integrated GPU gets

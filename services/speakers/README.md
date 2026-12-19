@@ -18,6 +18,9 @@ applies on this machine:
 With headphones plugged in the same output carries the plain signal instead, with its own volume and its own
 equaliser setting, and the players are paused when the headphones are pulled out.
 
+The optical digital output, whose transmitter shares the headphone socket, is switched on only while something
+plays to it.
+
 The structure of the PipeWire side (one four-channel stream feeding both outputs on one clock) follows
 [IgorChicherin/mbp11-3-sound](https://github.com/IgorChicherin/mbp11-3-sound), which does this for the
 MacBookPro11,3; the kernel patch that gives the woofers their own PCM device is his too.

@@ -8,12 +8,12 @@ It starts with the **MacBook Pro 15" Mid 2015 (`MacBookPro11,5`)**: Haswell, Iri
 audio, BCM43602 Wi-Fi, Thunderbolt 2, FaceTime HD camera. Developed on Fedora with GNOME; the kernel patches and
 drivers do not depend on the distribution.
 
-**Documentation: https://byloth.github.io/macbookpro11-5-linux/**
+**Documentation: https://byloth.github.io/mac-linux/**
 
 > [!CAUTION]
 > This project changes the kernel, the boot path, firmware-controlled power switches and drivers of specific
 > machines. It comes with **no warranty of any kind**; you act at your own risk. Keep a bootable fallback and
-> backups, and read [Risks and disclaimer](https://byloth.github.io/macbookpro11-5-linux/guide/disclaimer) before running
+> backups, and read [Risks and disclaimer](https://byloth.github.io/mac-linux/guide/disclaimer) before running
 > anything. Each fix was tested only on the models the documentation lists for it.
 
 ## What is here
@@ -34,7 +34,7 @@ drivers do not depend on the distribution.
 | `docs/` | The documentation site (VitePress) |
 
 The repository is being filled in: the documentation site lists what is published so far and the
-[roadmap](https://byloth.github.io/macbookpro11-5-linux/roadmap) says what comes next.
+[roadmap](https://byloth.github.io/mac-linux/roadmap) says what comes next.
 
 ## What is not here
 
@@ -45,7 +45,7 @@ only your own Mac can provide, the documentation explains how to obtain it from 
 
 By the machine's owner working with Claude, an AI model made by Anthropic; commits say so with a
 `Co-Authored-By` trailer. See
-[How this was made](https://byloth.github.io/macbookpro11-5-linux/guide/how-this-was-made).
+[How this was made](https://byloth.github.io/mac-linux/guide/how-this-was-made).
 
 ## Building the documentation
 

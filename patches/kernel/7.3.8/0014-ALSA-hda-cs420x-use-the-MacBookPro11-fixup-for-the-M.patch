@@ -1,7 +1,7 @@
 From ae18d88364acd15eb57b466086106391257166cc Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Wed, 9 Dec 2026 19:15:42 +0100
-Subject: [PATCH 14/32] ALSA: hda/cs420x: use the MacBookPro11 fixup for the
+Subject: [PATCH 14/33] ALSA: hda/cs420x: use the MacBookPro11 fixup for the
  MacBookPro11,4/11,5
 
 The mid-2015 15" MacBook Pro (MacBookPro11,4/11,5) has a CS4208 with codec

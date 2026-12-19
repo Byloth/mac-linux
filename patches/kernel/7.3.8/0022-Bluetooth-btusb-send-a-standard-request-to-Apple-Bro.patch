@@ -1,7 +1,7 @@
 From 728feff1fd1f86d318a29df67bb2493400f3c51e Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Wed, 11 Nov 2026 10:38:19 +0100
-Subject: [PATCH 22/32] Bluetooth: btusb: send a standard request to Apple
+Subject: [PATCH 22/33] Bluetooth: btusb: send a standard request to Apple
  Broadcom controllers before the first HCI command
 
 On a MacBookPro11,5 (BCM20703A1, 05ac:8290, a composite device with HID

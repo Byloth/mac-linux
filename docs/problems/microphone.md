@@ -1,7 +1,7 @@
 # Internal microphone
 
-<Badge type="tip" text="fixed" /> <Badge type="warning" text="one problem open" /> Verified on: MacBookPro11,5
-· kernel 7.3.8, PipeWire on Fedora 45 (December 2026).
+<Badge type="tip" text="fixed" /> Verified on: MacBookPro11,5 · kernel 7.3.8 with patch `0033`, PipeWire on
+Fedora 45 (December 2026).
 
 The internal microphone is a pair of digital capsules on the audio codec. On Linux applications get their raw
 signal.
@@ -10,7 +10,7 @@ signal.
 | --- | --- | --- |
 | [A normal voice clips](#a-normal-voice-clips) | the codec's default gain | the service sets it |
 | [Room and fan noise, uncorrected response](#noise-and-response) | nothing processes the signal | [`services/microphone`](https://github.com/Byloth/mac-linux/tree/main/services/microphone) |
-| [A thump at the start of a recording](#a-thump-at-the-start-of-a-recording) | the converter powering up | **open**, a kernel fix is being tested |
+| [A thump at the start of a recording](#a-thump-at-the-start-of-a-recording) | the converter powering up | kernel patch `0033` |
 
 For a headset's microphone see [Headset](./headset).
 
@@ -50,20 +50,31 @@ not a fault.
 
 ## A thump at the start of a recording
 
-<Badge type="warning" text="open" />
-
-**Symptom.** A recording that starts after the microphone has been unused for a while begins at full scale
-and takes up to a second to settle. One started within some ten seconds of the previous one is clean.
+**Symptom.** A recording that starts after the microphone has been unused for a while began at full scale and
+took up to a second to settle. One started within some ten seconds of the previous one was clean.
 
 **What was found.** It depends on the codec having gone to sleep (after ten idle seconds), not on the
-recording device having been closed. It is the capture converter's own power-up: pinned at full scale for
-some 50 ms, then an exponential decay, halving every 100 ms. Waking the codec in advance shortens it but does
-not remove it. If the converter is kept muted while it starts, it settles silently, and unmuting it after
-about a second gives a clean signal from the first sample.
+recording device having been closed. It is the capture converter's own power-up: pinned at full scale for some
+50 ms, then an exponential decay, halving every 100 ms. Waking the codec in advance shortens it but does not
+remove it.
 
-**State.** A change to the codec driver that does exactly that, mute at start and unmute after the settling
-time, is written and not yet tested; it is not among the published patches. Until then the noise suppression
-reduces the thump considerably but the first instant of a recording is not clean.
+A first fix, muting the converter while it settles and unmuting it afterwards, did not work reliably. What
+macOS does was then measured on this machine: it powers the converter down too, and simply waits 600 ms between
+powering the input and starting the stream, leaving the small step that remains to the high-pass filter of its
+equaliser.
+
+**Fix.** Kernel patch `0033` holds the start of a capture back until the codec has been awake for 600 ms. A
+recording that follows another starts at once.
+
+| Start of a recording after silence | |
+| --- | --- |
+| Before | full scale for 50 ms, then a second of decay |
+| With the patch, raw | −24 dBFS, decaying |
+| With the patch, through this service | peaks of −26 to −33 dBFS in the first 200 ms |
+| macOS, as delivered to applications | −30 to −36 dBFS for under 10 ms |
+
+A small click is still audible. Every further 100 ms of waiting would take about 6 dB off it; the value was
+left at the one macOS uses.
 
 ## Check it
 

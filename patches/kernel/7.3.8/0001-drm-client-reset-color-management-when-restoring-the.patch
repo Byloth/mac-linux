@@ -1,7 +1,7 @@
 From 24a73ed0d68d94b9bd4643a160ebe93086f11da9 Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Sun, 1 Nov 2026 16:35:14 +0100
-Subject: [PATCH 01/32] drm/client: reset color management when restoring the
+Subject: [PATCH 01/33] drm/client: reset color management when restoring the
  display
 
 The client (fbdev console, boot splash handover) draws with an identity

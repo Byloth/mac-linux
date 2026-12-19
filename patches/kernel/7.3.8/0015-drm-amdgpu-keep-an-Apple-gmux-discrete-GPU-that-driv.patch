@@ -1,7 +1,7 @@
 From c312e0fc59bded827cf8f7ec637dd472d4e3b944 Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Wed, 4 Nov 2026 16:32:56 +0100
-Subject: [PATCH 15/32] drm/amdgpu: keep an Apple gmux discrete GPU that drives
+Subject: [PATCH 15/33] drm/amdgpu: keep an Apple gmux discrete GPU that drives
  the panel powered
 
 On dual-GPU Macs the firmware muxes the internal panel to the discrete GPU

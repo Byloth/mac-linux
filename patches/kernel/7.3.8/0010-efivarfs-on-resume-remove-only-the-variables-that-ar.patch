@@ -1,7 +1,7 @@
 From b3effb74ee9ecb285fb968abb90b17c886b8fcfe Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Mon, 2 Nov 2026 10:46:04 +0100
-Subject: [PATCH 10/32] efivarfs: on resume, remove only the variables that are
+Subject: [PATCH 10/33] efivarfs: on resume, remove only the variables that are
  gone
 
 After resume efivarfs resyncs its entries: it asks the firmware the size

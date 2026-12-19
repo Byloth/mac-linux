@@ -1,7 +1,7 @@
 From ceecf9b1de1c20b7795f6c65a3911e076241ca4a Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Sat, 7 Nov 2026 18:27:40 +0100
-Subject: [PATCH 17/32] ACPI: battery: prefix the battery hook API with acpi_
+Subject: [PATCH 17/33] ACPI: battery: prefix the battery hook API with acpi_
 
 Mechanical rename battery_hook_{register,unregister} and devm_battery_hook_register to
 acpi_battery_hook_*, as a first step for sharing the hooks with the ACPI SBS driver.

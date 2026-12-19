@@ -1,7 +1,7 @@
 From 24087481ca953664e962a634b3838770deeebb75 Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Sun, 1 Nov 2026 16:35:14 +0100
-Subject: [PATCH 04/32] drm/amd/display: require an AUX answer to detect eDP
+Subject: [PATCH 04/33] drm/amd/display: require an AUX answer to detect eDP
  behind Apple gmux
 
 With the panel switched to the integrated GPU, the dGPU's eDP connector still

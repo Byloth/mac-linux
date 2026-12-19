@@ -1,0 +1,227 @@
+From 55ef8b88d220439d85408757ed769af7bec324f6 Mon Sep 17 00:00:00 2001
+From: Matteo Bilotta <me@byloth.dev>
+Date: Sat, 19 Dec 2026 17:12:08 +0100
+Subject: [PATCH 33/33] ALSA: hda/cs420x: no thump when the codec wakes up on
+ the MacBookPro11,4/11,5
+
+The codec is powered down when idle. On these machines the first sound
+after that started with a thump in the speakers, and the first second of
+a recording started at full scale and decayed.
+
+Speakers: the amplifier (GPIO0) was enabled when the codec was
+initialized, before the DACs were powered, so they came up into a live
+amplifier. Use the order macOS uses on this machine: power the path, wait
+75 ms, enable the amplifier, wait 12 ms, then let the stream start. The
+amplifier is switched off the same way before the last speaker path loses
+its stream and before the codec is suspended.
+
+This is done in the stream_pm hook, which the core calls before it writes
+the stream tag and the format, and it needs no_sticky_stream: a PCM
+reopened while the codec is awake otherwise restarts without the tag and
+the format being written again, and after a start made in this order such
+a restart plays loud noise on both speaker pairs until the PCM is closed
+(the samples PipeWire delivers are clean; the registers readable from the
+host are identical in the two cases). With the streams released at every
+close each start goes through the whole sequence and is clean. Why the
+converters need this is not known.
+
+Microphone: the ADC of the internal digital microphone delivers a large
+offset for about a second after it is powered, which happens with the
+codec. macOS waits 600 ms before it starts the input stream; do the same
+for a capture that starts within 600 ms of the codec's initialization.
+The start of such a recording goes from full scale for 50 ms to about
+-24 dBFS decaying, which a high-pass filter removes; a capture that
+follows another one starts at once.
+
+Tested on a MacBookPro11,5 with split_speakers=1 and PipeWire: 15 starts
+in five situations (cold, 7 s and 12 s after a stop, after and during a
+capture) without the noise, which the same code with sticky streams
+produced at every reopen; no thump by ear.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ sound/hda/codecs/cirrus/cs420x.c | 107 +++++++++++++++++++++++++++++--
+ 1 file changed, 103 insertions(+), 4 deletions(-)
+
+diff --git a/sound/hda/codecs/cirrus/cs420x.c b/sound/hda/codecs/cirrus/cs420x.c
+index 701886f..e41585b 100644
+--- a/sound/hda/codecs/cirrus/cs420x.c
++++ b/sound/hda/codecs/cirrus/cs420x.c
+@@ -64,6 +64,12 @@ struct cs_spec {
+ 	unsigned int hs_gpio_us;	/* GPIO bit of the "US" pinout switch */
+ 	unsigned int hs_gpio_ch;	/* GPIO bit of the other pinout switch */
+ 	unsigned int hs_gpio_data;	/* current state of the two */
++
++	/* CS4208 on the MacBookPro11,4/11,5: see cs_stream_pm() */
++	unsigned int seq_power:1;	/* sequence the power-up of the outputs */
++	unsigned int spk_amp_on:1;	/* speaker amplifier enabled */
++	unsigned int spk_active;	/* speaker DACs with a stream, by index */
++	unsigned long init_jiffies;	/* when the codec was last initialized */
+ 	int hs_buttons;			/* SND_JACK_BTN_* held down */
+ 	u16 hs_jack_config[2];		/* COEF 0x33 / 0x34 */
+ 	struct mutex hs_lock;
+@@ -159,6 +165,16 @@ static inline void cs_vendor_coef_set(struct hda_codec *codec, unsigned int idx,
+ 
+ static void cs4208_hs_jack_changed(struct hda_codec *codec, bool present);
+ 
++/* the GPIO data to write: without the speaker amplifier until a stream needs it */
++static unsigned int cs_gpio_out(struct cs_spec *spec)
++{
++	unsigned int data = spec->gpio_data | spec->hs_gpio_data;
++
++	if (spec->seq_power && !spec->spk_amp_on)
++		data &= ~spec->gpio_eapd_speaker;
++	return data;
++}
++
+ static void cs_automute(struct hda_codec *codec)
+ {
+ 	struct cs_spec *spec = codec->spec;
+@@ -173,8 +189,7 @@ static void cs_automute(struct hda_codec *codec)
+ 			spec->gpio_data =
+ 				spec->gpio_eapd_hp | spec->gpio_eapd_speaker;
+ 		snd_hda_codec_write(codec, 0x01, 0,
+-				    AC_VERB_SET_GPIO_DATA,
+-				    spec->gpio_data | spec->hs_gpio_data);
++				    AC_VERB_SET_GPIO_DATA, cs_gpio_out(spec));
+ 	}
+ 
+ 	if (spec->hs_enabled)
+@@ -378,7 +393,7 @@ static void cs4208_hs_gpio(struct hda_codec *codec, unsigned int data)
+ 
+ 	spec->hs_gpio_data = data;
+ 	snd_hda_codec_write(codec, 0x01, 0, AC_VERB_SET_GPIO_DATA,
+-			    spec->gpio_data | spec->hs_gpio_data);
++			    cs_gpio_out(spec));
+ }
+ 
+ /* bias of the headset microphone: VREF of its pin, and the codec's own switch */
+@@ -803,11 +818,87 @@ static int cs4208_hs_exec_verb(struct hdac_device *dev, unsigned int cmd,
+ 	return spec->exec_verb(dev, cmd, flags, res);
+ }
+ 
++/*
++ * MacBookPro11,4/11,5: what is heard, and recorded, when the codec wakes up.
++ *
++ * The codec is powered down when idle and its converters are powered up again
++ * for the next stream.  Left to the generic code, that gave a thump in the
++ * speakers at the start of playback after an idle period, and recordings that
++ * began at full scale and took a second to settle.
++ *
++ * Speakers.  The amplifier (GPIO0) used to be enabled as soon as the codec was
++ * initialized, with the DACs still powered down: they then came up straight
++ * into a live amplifier.  The order macOS uses on this machine is silent:
++ * power the path, wait 75 ms, enable the amplifier, wait 12 ms, and only then
++ * start the stream.  The amplifier is switched off again, with the same
++ * waits, before the last speaker path loses its stream and before the codec
++ * is suspended.
++ *
++ * This needs the streams released when a PCM is closed (no_sticky_stream).
++ * Normally a converter keeps its stream tag and format across a close, and a
++ * PCM reopened while the codec is still awake just restarts.  After a start
++ * made in the order above, such a restart plays loud noise on both speaker
++ * pairs until the PCM is closed again; with the tag and the format written
++ * afresh after the sequence, every start is clean.  Why the converters behave
++ * so is not known.
++ *
++ * Internal microphone (digital, on ADC 0x09).  After a power-up the ADC
++ * delivers a large offset that decays over about a second.  macOS waits
++ * 600 ms between powering the input path and starting the stream; what is left
++ * by then is a small step that a high-pass filter removes.  The ADC is powered
++ * with the codec here, so the start of a capture is held back until the codec
++ * has been awake for that long; one that follows another closely starts at
++ * once.
++ */
++#define CS4208_SPK_DAC1			0x03
++#define CS4208_SPK_DAC2			0x04
++#define CS4208_SPK_AMP_PRE_MS		75
++#define CS4208_SPK_AMP_POST_MS		12
++#define CS4208_CAPTURE_SETTLE_MS	600
++
++static void cs4208_spk_amp(struct hda_codec *codec, bool on)
++{
++	struct cs_spec *spec = codec->spec;
++
++	if (spec->spk_amp_on == on)
++		return;
++	msleep(CS4208_SPK_AMP_PRE_MS);
++	spec->spk_amp_on = on;
++	snd_hda_codec_write(codec, 0x01, 0, AC_VERB_SET_GPIO_DATA,
++			    cs_gpio_out(spec));
++	msleep(CS4208_SPK_AMP_POST_MS);
++}
++
+ static void cs_stream_pm(struct hda_codec *codec, hda_nid_t nid, bool on)
+ {
+ 	struct cs_spec *spec = codec->spec;
++	unsigned long settled = spec->init_jiffies +
++				msecs_to_jiffies(CS4208_CAPTURE_SETTLE_MS);
++	unsigned int spk = 0;
++
++	if (spec->seq_power && nid == CS4208_SPK_DAC1)
++		spk = BIT(0);
++	else if (spec->seq_power && nid == CS4208_SPK_DAC2)
++		spk = BIT(1);
++
++	if (spk && !on) {
++		spec->spk_active &= ~spk;
++		if (!spec->spk_active)
++			cs4208_spk_amp(codec, false);
++	}
+ 
+ 	snd_hda_gen_stream_pm(codec, nid, on);
++
++	/* both waits come before the core writes the stream tag and format */
++	if (spk && on) {
++		spec->spk_active |= spk;
++		cs4208_spk_amp(codec, true);
++	}
++	if (spec->seq_power && on &&
++	    get_wcaps_type(get_wcaps(codec, nid)) == AC_WID_AUD_IN &&
++	    time_before(jiffies, settled))
++		msleep(jiffies_to_msecs(settled - jiffies));
++
+ 	if (on && spec->hs_enabled && nid == CS4208_HS_ADC)
+ 		cs4208_hs_sync_capture(codec);
+ }
+@@ -822,6 +913,10 @@ static int cs_suspend(struct hda_codec *codec)
+ 		cs4208_hs_unplugged(codec);
+ 		mutex_unlock(&spec->hs_lock);
+ 	}
++	if (spec->seq_power) {
++		cs4208_spk_amp(codec, false);
++		spec->spk_active = 0;
++	}
+ 	return 0;
+ }
+ 
+@@ -841,6 +936,8 @@ static int cs_init(struct hda_codec *codec)
+ {
+ 	struct cs_spec *spec = codec->spec;
+ 
++	spec->init_jiffies = jiffies;
++
+ 	if (spec->vendor_nid == CS420X_VENDOR_NID) {
+ 		/* init_verb sequence for C0/C1/C2 errata*/
+ 		snd_hda_sequence_write(codec, cs_errata_init_verbs);
+@@ -855,7 +952,7 @@ static int cs_init(struct hda_codec *codec)
+ 
+ 	if (spec->gpio_mask)
+ 		snd_hda_codec_set_gpio(codec, spec->gpio_mask, spec->gpio_dir,
+-				       spec->gpio_data | spec->hs_gpio_data, 0);
++				       cs_gpio_out(spec), 0);
+ 
+ 	if (spec->vendor_nid == CS420X_VENDOR_NID) {
+ 		init_input_coef(codec);
+@@ -1314,6 +1411,8 @@ static void cs4208_fixup_mbp11_5(struct hda_codec *codec,
+ 		spec->exec_verb = codec->core.exec_verb;
+ 		codec->core.exec_verb = cs4208_hs_exec_verb;
+ 		spec->hs_enabled = 1;
++		spec->seq_power = 1;
++		codec->no_sticky_stream = 1;
+ 		break;
+ 	case HDA_FIXUP_ACT_PROBE:
+ 		/* in addition to the speaker amplifier GPIO of the chained fixup */
+-- 
+2.56.1
+

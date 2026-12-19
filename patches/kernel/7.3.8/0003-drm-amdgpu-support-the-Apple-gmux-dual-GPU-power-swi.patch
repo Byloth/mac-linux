@@ -1,7 +1,7 @@
 From 241f799436f665bb12e23ca2ca890c31fda24d98 Mon Sep 17 00:00:00 2001
 From: Matteo Bilotta <me@byloth.dev>
 Date: Sun, 1 Nov 2026 16:35:14 +0100
-Subject: [PATCH 03/32] drm/amdgpu: support the Apple gmux dual-GPU power
+Subject: [PATCH 03/33] drm/amdgpu: support the Apple gmux dual-GPU power
  switch on SI
 
 MacBookPro11,5 (Cape Verde, "Radeon R9 M370X") switches the discrete GPU
