@@ -13,21 +13,27 @@ measured there, the light curve and its thresholds are the ones it uses):
     backlight = 200 + 3891 x P  of 4091           i.e. never below about 5 % while lit
     off       - in bright light: when ambient rises above 0.832 (about 160 lux) the keys can be read without it;
                 back on below 0.766 (about 110 lux)
-              - after `idle-timeout` seconds without keyboard or pointer input (30 on macOS), until the next input
+              - when nobody is using the machine, until the next input: with `follow-screen` (the default)
+                together with the screen, i.e. when GNOME dims or blanks it; otherwise after `idle-timeout`
+                seconds without keyboard or pointer input (30 on macOS)
               - when the user turned it all the way down, until the user raises it again
     fades     350 ms, 500 ms when going off
 
 - Backlight: UPower (org.freedesktop.UPower.KbdBacklight, 0..max; applesmc's smc::kbd_backlight underneath),
   which the user may write. GNOME's keys (F5/F6) and its slider go through the same interface.
 - Light: iio-sensor-proxy (lux), as mac-autobrightness; the sensor reports the same lux macOS works with.
-- Idle: the session's idle monitor (org.gnome.Mutter.IdleMonitor), i.e. keyboard and pointer input.
+- Idle: with `follow-screen`, the request GNOME's power daemon sends to the Shell to dim the screen and to
+  restore it (org.gnome.Shell.Brightness.SetDimming, observed on the session bus with `busctl monitor`), and
+  the display's power-save mode; otherwise the session's idle monitor (org.gnome.Mutter.IdleMonitor).
 - A change of the backlight that is not ours, while the user is active, is the user's (keys or slider): the offset
   is set so that the model gives that level in the present light. While the light keeps the backlight off, the
   keys do nothing, as on macOS. A foreign change with nobody at the machine (GNOME lights the keyboard when it
   dims the screen) is undone.
-- Settings: io.github.byloth.mac-linux.kbd-backlight (enabled; idle-timeout in seconds, 0 = never; offset;
-  muted). Without the schema: enabled, 30 s, offset from the backlight found at start.
+- Settings: io.github.byloth.mac-linux.kbd-backlight (enabled; follow-screen; idle-timeout in seconds,
+  0 = never; offset; muted). Without the schema: enabled, with the screen, offset from the backlight found at
+  start.
 """
+import json
 import sys
 import time
 
@@ -46,6 +52,8 @@ RAMP_HZ = 30
 DEADBAND = 3           # of max: light changes that move the backlight by less are not followed
 USER_ACTIVE_MS = 3000  # a foreign change counts as the user's only this soon after input
 OURS_S = 1.5           # values we wrote are recognised for this long
+DIM_MATCH = ("type='method_call',destination='org.gnome.Shell',path='/org/gnome/Shell/Brightness',"
+             "interface='org.gnome.Shell.Brightness',member='SetDimming'")
 
 
 def log(msg):
@@ -82,6 +90,9 @@ class KbdBacklight:
         self.lux = None
         self.idle_watch = 0
         self.active_watch = 0
+        self.dimmed = False     # GNOME has dimmed the screen
+        self.blanked = False    # the display is in a power-save mode
+        self.dim_proc = None
         self.sensor = Gio.DBusProxy.new_sync(self.sysbus, 0, None, "net.hadess.SensorProxy",
                                              "/net/hadess/SensorProxy", "net.hadess.SensorProxy", None)
         self.sensor.connect("g-properties-changed", self.on_sensor_props)
@@ -107,9 +118,14 @@ class KbdBacklight:
                                               "/org/gnome/Mutter/IdleMonitor/Core",
                                               "org.gnome.Mutter.IdleMonitor", None)
         self.monitor.connect("g-signal", self.on_monitor_signal)
+        self.display = Gio.DBusProxy.new_sync(self.bus, 0, None, "org.gnome.Mutter.DisplayConfig",
+                                              "/org/gnome/Mutter/DisplayConfig",
+                                              "org.gnome.Mutter.DisplayConfig", None)
+        self.display.connect("g-properties-changed", self.on_display_props)
         self.arm_idle()
         log(f"start: backlight {self.value}/{self.max}, offset {self.offset:+.3f}, muted {self.muted}, "
-            f"idle timeout {self.idle_timeout} s, lux {self.lux}, enabled {self.enabled}")
+            f"{'with the screen' if self.follow_screen else f'idle timeout {self.idle_timeout} s'}, "
+            f"lux {self.lux}, enabled {self.enabled}")
         self.update("start")
 
     # --- the model ------------------------------------------------------------------------------------
@@ -126,7 +142,8 @@ class KbdBacklight:
             self.saturated = a >= SAT_LOW
         elif a > SAT_HIGH:
             self.saturated = True
-        if self.idle or self.muted or self.saturated:
+        away = (self.dimmed or self.blanked) if self.follow_screen else self.idle
+        if away or self.muted or self.saturated:
             return 0
         p = min(1.0, max(0.001, self.amb() + self.offset))
         return max(1, round(self.max * (LEVEL_MIN + (LEVEL_MAX - LEVEL_MIN) * p) / LEVEL_MAX))
@@ -136,14 +153,16 @@ class KbdBacklight:
         s = self.settings
         self.enabled = s.get_boolean("enabled") if s else True
         self.idle_timeout = s.get_int("idle-timeout") if s else 30
+        self.follow_screen = s.get_boolean("follow-screen") \
+            if s and s.props.settings_schema.has_key("follow-screen") else True
         if s:
             self.offset = s.get_double("offset")
             self.muted = s.get_boolean("muted")
 
     def on_settings(self, settings, key):
-        old = self.idle_timeout
+        old = (self.idle_timeout, self.follow_screen)
         self.read_settings()
-        if key == "idle-timeout" and self.idle_timeout != old:
+        if old != (self.idle_timeout, self.follow_screen):
             self.arm_idle()
         if key == "enabled" and not self.enabled:
             self.stop_ramp()        # hands off: the backlight stays where it is, GNOME's keys work as usual
@@ -164,6 +183,17 @@ class KbdBacklight:
         if self.idle_watch:
             self.monitor.call_sync("RemoveWatch", GLib.Variant("(u)", (self.idle_watch,)), 0, -1, None)
             self.idle_watch = 0
+        if self.follow_screen:
+            self.idle = False
+            if self.dim_proc is None and not self.watch_dimming():
+                log("cannot observe the screen dimming: falling back to the idle timeout")
+                self.follow_screen = False
+        elif self.dim_proc is not None:
+            self.dim_proc.force_exit()
+            self.dim_proc = None
+            self.dimmed = False
+        if self.follow_screen:
+            return
         if self.idle_timeout > 0:
             self.idle_watch = self.monitor.call_sync(
                 "AddIdleWatch", GLib.Variant("(t)", (self.idle_timeout * 1000,)), 0, -1, None).unpack()[0]
@@ -183,6 +213,49 @@ class KbdBacklight:
             self.active_watch = 0
             self.idle = False
             self.update("input")
+
+    # --- with the screen ------------------------------------------------------------------------------
+    def watch_dimming(self):
+        """GNOME's power daemon asks the Shell to dim the screen when the session has been idle for a while and
+        to restore it at the next input. The calls are not addressed to us: observe them."""
+        try:
+            self.dim_proc = Gio.Subprocess.new(["busctl", "--user", "monitor", "--json=short", "--match=" + DIM_MATCH],
+                                               Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE)
+        except GLib.Error:
+            self.dim_proc = None
+            return False
+        stream = Gio.DataInputStream.new(self.dim_proc.get_stdout_pipe())
+        proc = self.dim_proc
+
+        def on_line(source, result):
+            try:
+                line = source.read_line_finish_utf8(result)[0]
+            except GLib.Error:
+                line = None
+            if line is None:                    # the monitor ended
+                if self.dim_proc is proc:
+                    self.dim_proc = None
+                    self.dimmed = False
+                    GLib.timeout_add_seconds(5, lambda: self.arm_idle() or False)
+                return
+            try:
+                msg = json.loads(line)
+                dimmed = bool(msg["payload"]["data"][0]) if msg.get("member") == "SetDimming" else None
+            except (ValueError, KeyError, IndexError, TypeError):
+                dimmed = None
+            if dimmed is not None and dimmed != self.dimmed and self.dim_proc is proc:
+                self.dimmed = dimmed
+                self.update("screen dimmed" if dimmed else "screen restored")
+            source.read_line_async(GLib.PRIORITY_DEFAULT, None, on_line)
+        stream.read_line_async(GLib.PRIORITY_DEFAULT, None, on_line)
+        return True
+
+    def on_display_props(self, proxy, changed, invalidated):
+        if "PowerSaveMode" in changed.keys():
+            blanked = changed["PowerSaveMode"] != 0
+            if blanked != self.blanked:
+                self.blanked = blanked
+                self.update("screen off" if blanked else "screen on")
 
     def user_active(self):
         try:
@@ -223,8 +296,9 @@ class KbdBacklight:
         start, steps = self.value, max(1, int((FADE_S if goal else FADE_OFF_S) * RAMP_HZ))
         state = {"i": 0}
         if why != "light" or self.saturated != was_saturated:
-            log(f"{why}: {start} -> {goal} (offset {self.offset:+.3f}, lux {self.lux}, idle {self.idle}, "
-                f"muted {self.muted}, bright light {self.saturated})")
+            log(f"{why}: {start} -> {goal} (offset {self.offset:+.3f}, lux {self.lux}, "
+                f"away {self.idle or self.dimmed or self.blanked}, muted {self.muted}, "
+                f"bright light {self.saturated})")
 
         def step():
             state["i"] += 1

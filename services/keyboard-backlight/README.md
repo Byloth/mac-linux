@@ -10,7 +10,8 @@ The keyboard backlight as macOS drives it. GNOME on its own only offers the keys
   backlight is enough in the dark and is washed out in a lit room.
 - **In bright light it goes out**, above about 160 lux, where the keys can be read without it, and comes back
   below about 110 lux. While it is out for that reason the brightness keys do nothing.
-- **It goes out after 30 seconds without input** and comes back at the first key or touch.
+- **It goes out together with the screen**: when GNOME dims the screen for inactivity the backlight fades out,
+  and it comes back when the screen does. macOS uses a fixed 30 seconds instead; that is available as a setting.
 - **What you set with the keys is relative to the light**: the backlight keeps following the room from the
   level you chose. Turned all the way down, it stays off until you raise it.
 - Changes are fades: 350 ms, 500 ms when going out.
@@ -22,7 +23,8 @@ ambient(lux)   0 → 0, 5 → 0.13, 10 → 0.21, 15 → 0.33, 50 → 0.62, 75 �
                300 → 1.0, linear in between
 P        = clamp(ambient + offset, 0.001, 1)        offset: set by the keys
 level    = 200 + 3891 × P    out of 4091            so a lit backlight is never below about 5 %
-off        above ambient 0.832, on again below 0.766; when idle; when turned all the way down
+off        above ambient 0.832, on again below 0.766; when the screen is dimmed or off (or after the idle
+           time); when turned all the way down
 ```
 
 Checked against macOS on this machine: ambient is 0.258 at the 12 lux of the test room, and the levels at
@@ -34,7 +36,10 @@ figures and were not measured: on the day of the measurements its light input wa
 
 - Backlight through UPower (`org.freedesktop.UPower.KbdBacklight`), which is what GNOME's keys and slider use.
 - Ambient light from iio-sensor-proxy.
-- Idle and activity from the session's idle monitor (`org.gnome.Mutter.IdleMonitor`).
+- "Nobody is there": by default the moment GNOME dims the screen and the moment it restores it. GNOME's power
+  daemon asks the Shell for both (`org.gnome.Shell.Brightness.SetDimming`), and the service observes those
+  requests on the session bus with `busctl monitor`; it also follows the display's power-save mode. With
+  `follow-screen` off, the session's idle monitor (`org.gnome.Mutter.IdleMonitor`) and `idle-timeout`.
 - A change of the backlight that the service did not make, shortly after user input, is taken as the user's:
   the offset is set so that the model gives that level in the present light. A change made with nobody at the
   machine is undone; GNOME makes one when it dims the screen, and the backlight used to come back on and stay.
@@ -46,13 +51,14 @@ GSettings schema `io.github.byloth.mac-linux.kbd-backlight` (install [`settings/
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `enabled` | `true` | off = the backlight is left alone |
-| `idle-timeout` | `30` | seconds without input before it goes out; `0` = never |
+| `follow-screen` | `true` | goes out and comes back with the screen's dimming |
+| `idle-timeout` | `30` | with `follow-screen` off: seconds without input before it goes out; `0` = never |
 | `offset` | `0.4` | what the keys set: the chosen level minus what the light alone would give |
 | `muted` | `false` | turned all the way down by the user |
 
 ## Requirements
 
-GNOME (mutter), UPower, iio-sensor-proxy, Python 3 with PyGObject.
+GNOME (mutter, gnome-settings-daemon), UPower, iio-sensor-proxy, systemd's `busctl`, Python 3 with PyGObject.
 
 ## Install (user level, no root)
 

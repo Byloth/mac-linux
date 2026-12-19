@@ -25,11 +25,18 @@
       <description>Adjust the keyboard backlight to the ambient light and switch it off in bright light and when
         the keyboard and the pointer are not used (mac-kbd-backlight).</description>
     </key>
+    <key name="follow-screen" type="b">
+      <default>true</default>
+      <summary>Keyboard backlight off together with the screen</summary>
+      <description>The keyboard backlight goes out when the screen is dimmed or blanked for inactivity and
+        comes back with it. When off, it goes out after idle-timeout seconds instead.</description>
+    </key>
     <key name="idle-timeout" type="i">
       <range min="0" max="3600"/>
       <default>30</default>
       <summary>Keyboard backlight off after inactivity</summary>
-      <description>Seconds without input after which the keyboard backlight goes out; 0 = never.</description>
+      <description>Seconds without input after which the keyboard backlight goes out when it does not follow
+        the screen; 0 = never.</description>
     </key>
     <key name="offset" type="d">
       <range min="-1.0" max="1.0"/>

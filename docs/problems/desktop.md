@@ -77,8 +77,9 @@ laptop left closed for a week does not come back empty. Never on mains.
   switch and a "forget what you learned" button under Displays.
 - **Keyboard backlight**
   ([`services/keyboard-backlight`](https://github.com/Byloth/mac-linux/tree/main/services/keyboard-backlight)):
-  as macOS drives it. It gets brighter with the room's light, goes out in bright light and after 30 seconds
-  without input, and what you set with the keys is kept relative to the light. A first version, written before
+  as macOS drives it, with one difference. It gets brighter with the room's light, goes out in bright light,
+  and what you set with the keys is kept relative to the light; and it goes out and comes back together with
+  the screen's dimming, where macOS uses a fixed 30 seconds. A first version, written before
   macOS had been measured, did the opposite (full in the dark, fading as the room got brighter).
 
 ### Sound
