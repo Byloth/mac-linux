@@ -11,6 +11,7 @@
 # same major version when there is none for the exact version.
 # Work directory: $MAC_LINUX_BUILD/malcontent (default ~/mac-linux-build/malcontent): the downloaded source package is kept
 # in srpm/, the result is in rpmbuild/SRPMS/. Nothing is written inside the repository.
+# Exit status: 2 = a patch needs work, 1 = anything else (no signed source package, a missing tool, ...)
 set -e
 H=$(dirname "$(readlink -f "$0")"); ROOT=$(readlink -f "$H/../../.."); W=${MAC_LINUX_BUILD:-$HOME/mac-linux-build}/malcontent
 # the patch directory for a version: exact (51.2), then major.minor of the upstream version, then the major alone,
@@ -20,8 +21,7 @@ patchdir() { local u=${1%%-*} d; for d in "$ROOT/patches/malcontent/$u" "$ROOT/p
 V=${1:?version, e.g. 0.14.0-8.fc45}; R=${2:-mac1}
 S=$W/srpm/malcontent-$V.src.rpm; B=$W/rpmbuild
 mkdir -p "$W/srpm"
-[ -f "$S" ] || (cd "$W/srpm" && dnf download -q --source --setopt=disable_excludes='*' "malcontent-$V")
-rpm -K "$S"
+"$H/../fetch-srpm.sh" malcontent "$V" "$S"
 rm -rf "$B"; mkdir -p "$B"/{SOURCES,SPECS,BUILD,RPMS,SRPMS}
 (cd "$B/SOURCES" && rpm2cpio "$S" | cpio -idm --quiet && mv malcontent.spec ../SPECS/)
 SPEC=$B/SPECS/malcontent.spec
@@ -32,10 +32,11 @@ cp "${P[@]/#/$PD/}" "$B/SOURCES/"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 tar -xf "$B"/SOURCES/malcontent-*.tar.xz -C "$T"
 mapfile -t FP < <(grep -E '^Patch[0-9]*:' "$SPEC" | awk '{print $2}')
-for p in "${FP[@]}" "${P[@]}"; do
-  patch -d "$T"/malcontent-* -p1 -F0 -s --dry-run < "$B/SOURCES/$p" >/dev/null || { echo "$p does not apply"; exit 1; }
-  patch -d "$T"/malcontent-* -p1 -F0 -s < "$B/SOURCES/$p" >/dev/null
+bad=0
+for p in "${FP[@]}" "${P[@]}"; do    # all of them, so that every patch that needs work is listed
+  patch -d "$T"/malcontent-* -p1 -F0 -f -s < "$B/SOURCES/$p" >/dev/null || { echo "$p does not apply"; bad=1; }
 done
+[ $bad = 0 ] || exit 2
 echo "== Fedora's ${#FP[@]} and our ${#P[@]} patches apply cleanly on malcontent $V"
 python3 -I - "$SPEC" "$R" "${P[@]}" <<'PY'
 import re, sys

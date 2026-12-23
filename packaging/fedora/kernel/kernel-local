@@ -1,5 +1,7 @@
 # Config changes on top of Fedora's, merged by the spec into every config (Source3001). Used by the default form of
-# make-srpm.sh only (not with PLAIN=1). Desktop choices in the manner of CachyOS; Fedora's config is kept otherwise.
+# make-srpm.sh only (not with PLAIN=1). Desktop choices in the manner of CachyOS; Fedora's config is kept otherwise,
+# except for what Clang and LTO exclude: Rust (CONFIG_RUST needs !LTO with BTF), hence Binder (Waydroid) and the QR
+# code of the panic screen.
 # BORE scheduler (patches/kernel/<version>/extras/0100): on by default in its Kconfig, stated here
 CONFIG_SCHED_BORE=y
 # Full preemption by default, as CachyOS (Fedora: lazy); still dynamic: preempt=lazy on the command line goes back
@@ -9,3 +11,6 @@ CONFIG_PREEMPT=y
 CONFIG_MIN_BASE_SLICE_NS=2000000
 # Clang-only lock context analysis (a developer warning, new with the Clang build); off as in Fedora's GCC kernel
 # CONFIG_WARN_CONTEXT_ANALYSIS is not set
+# VT-d address translation stays off, as in Fedora today: with it on, these Haswell MacBooks get wrong data on the
+# internal SSD and a dead discrete GPU (a VT-d large-page fault, github.com/omacom/omarchy/issues/14160)
+# CONFIG_INTEL_IOMMU_DEFAULT_ON is not set

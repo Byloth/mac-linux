@@ -11,6 +11,7 @@
 # same major version when there is none for the exact version.
 # Work directory: $MAC_LINUX_BUILD/gnome-shell (default ~/mac-linux-build/gnome-shell): the downloaded source package is kept
 # in srpm/, the result is in rpmbuild/SRPMS/. Nothing is written inside the repository.
+# Exit status: 2 = a patch needs work, 1 = anything else (no signed source package, a missing tool, ...)
 set -e
 H=$(dirname "$(readlink -f "$0")"); ROOT=$(readlink -f "$H/../../.."); W=${MAC_LINUX_BUILD:-$HOME/mac-linux-build}/gnome-shell
 # the patch directory for a version: exact (51.2), then major.minor of the upstream version, then the major alone,
@@ -20,11 +21,7 @@ patchdir() { local u=${1%%-*} d; for d in "$ROOT/patches/gnome-shell/$u" "$ROOT/
 V=${1:?version, e.g. 51.1-1.fc45}; R=${2:-mac1}
 S=$W/srpm/gnome-shell-$V.src.rpm; B=$W/rpmbuild
 mkdir -p "$W/srpm"
-if [ ! -f "$S" ]; then
-  (cd "$W/srpm" && dnf download -q --source --setopt=disable_excludes='*' "gnome-shell-$V") || \
-    curl -fL -o "$S" "https://kojipkgs.fedoraproject.org/packages/gnome-shell/${V%%-*}/${V#*-}/src/gnome-shell-$V.src.rpm"
-fi
-rpm -K "$S"
+"$H/../fetch-srpm.sh" gnome-shell "$V" "$S"
 rm -rf "$B"; mkdir -p "$B"/{SOURCES,SPECS,BUILD,RPMS,SRPMS}
 (cd "$B/SOURCES" && rpm2cpio "$S" | cpio -idm --quiet && mv gnome-shell.spec ../SPECS/)
 SPEC=$B/SPECS/gnome-shell.spec
@@ -36,10 +33,11 @@ cp "${P[@]/#/$PD/}" "$B/SOURCES/"
 # test-apply on the tarball, without fuzz
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 tar -xf "$B"/SOURCES/gnome-shell-*.tar.xz -C "$T"
-for p in "${P[@]}"; do
-  patch -d "$T"/gnome-shell-* -p1 -F0 -s --dry-run < "$B/SOURCES/$p" >/dev/null || { echo "$p does not apply"; exit 1; }
-  patch -d "$T"/gnome-shell-* -p1 -F0 -s < "$B/SOURCES/$p" >/dev/null
+bad=0
+for p in "${P[@]}"; do    # all of them, so that every patch that needs work is listed
+  patch -d "$T"/gnome-shell-* -p1 -F0 -f -s < "$B/SOURCES/$p" >/dev/null || { echo "$p does not apply"; bad=1; }
 done
+[ $bad = 0 ] || exit 2
 echo "== all ${#P[@]} patches apply cleanly on gnome-shell $V"
 python3 -I - "$SPEC" "$R" "${P[@]}" <<'PY'
 import re, sys

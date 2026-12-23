@@ -11,6 +11,7 @@
 # same major version when there is none for the exact version.
 # Work directory: $MAC_LINUX_BUILD/gnome-control-center (default ~/mac-linux-build/gnome-control-center): the downloaded source package is kept
 # in srpm/, the result is in rpmbuild/SRPMS/. Nothing is written inside the repository.
+# Exit status: 2 = a patch needs work, 1 = anything else (no signed source package, a missing tool, ...)
 set -e
 H=$(dirname "$(readlink -f "$0")"); ROOT=$(readlink -f "$H/../../.."); W=${MAC_LINUX_BUILD:-$HOME/mac-linux-build}/gnome-control-center
 # the patch directory for a version: exact (51.2), then major.minor of the upstream version, then the major alone,
@@ -20,11 +21,7 @@ patchdir() { local u=${1%%-*} d; for d in "$ROOT/patches/gnome-control-center/$u
 V=${1:?version, e.g. 50.4-1.fc44}; R=${2:-mac1}
 S=$W/srpm/gnome-control-center-$V.src.rpm; B=$W/rpmbuild
 mkdir -p "$W/srpm"
-if [ ! -f "$S" ]; then
-  (cd "$W/srpm" && dnf download -q --source --setopt=disable_excludes='*' "gnome-control-center-$V") || \
-    curl -fL -o "$S" "https://kojipkgs.fedoraproject.org/packages/gnome-control-center/${V%%-*}/${V#*-}/src/gnome-control-center-$V.src.rpm"
-fi
-rpm -K "$S"
+"$H/../fetch-srpm.sh" gnome-control-center "$V" "$S"
 rm -rf "$B"; mkdir -p "$B"/{SOURCES,SPECS,BUILD,RPMS,SRPMS}
 (cd "$B/SOURCES" && rpm2cpio "$S" | cpio -idm --quiet && mv gnome-control-center.spec ../SPECS/)
 SPEC=$B/SPECS/gnome-control-center.spec
@@ -36,10 +33,11 @@ cp "${P[@]/#/$PD/}" "$B/SOURCES/"
 # test-apply on the tarball, without fuzz
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 tar -xf "$B"/SOURCES/gnome-control-center-*.tar.xz -C "$T"
-for p in "${P[@]}"; do
-  patch -d "$T"/gnome-control-center-* -p1 -F0 -s --dry-run < "$B/SOURCES/$p" >/dev/null || { echo "$p does not apply"; exit 1; }
-  patch -d "$T"/gnome-control-center-* -p1 -F0 -s < "$B/SOURCES/$p" >/dev/null
+bad=0
+for p in "${P[@]}"; do    # all of them, so that every patch that needs work is listed
+  patch -d "$T"/gnome-control-center-* -p1 -F0 -f -s < "$B/SOURCES/$p" >/dev/null || { echo "$p does not apply"; bad=1; }
 done
+[ $bad = 0 ] || exit 2
 echo "== all ${#P[@]} patches apply cleanly on gnome-control-center $V"
 python3 -I - "$SPEC" "$R" "${P[@]}" <<'PY'
 import re, sys

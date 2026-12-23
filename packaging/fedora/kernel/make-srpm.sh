@@ -23,6 +23,7 @@
 # Patches: patches/kernel/<upstream version> of this repository.
 # Work directory: $MAC_LINUX_BUILD/kernel (default ~/mac-linux-build/kernel): the downloaded source package is
 # kept in srpm/, the result is in rpmbuild/SRPMS/. Nothing is written inside the repository.
+# Exit status: 2 = a patch needs work, 1 = anything else (no signed source package, a missing tool, ...)
 set -e
 H=$(dirname "$(readlink -f "$0")"); ROOT=$(readlink -f "$H/../../.."); W=${MAC_LINUX_BUILD:-$HOME/mac-linux-build}/kernel
 # the patch directory for a version: exact (51.2), then major.minor of the upstream version, then the major alone,
@@ -32,11 +33,7 @@ patchdir() { local u=${1%%-*} d; for d in "$ROOT/patches/kernel/$u" "$ROOT/patch
 V=${1:?version, e.g. 7.2.13-200.fc44}; R=${2:-mac1}
 KV=${V%%-*}; S=$W/srpm/kernel-$V.src.rpm; B=$W/rpmbuild
 mkdir -p "$W/srpm"
-if [ ! -f "$S" ]; then
-  (cd "$W/srpm" && dnf download -q --source "kernel-$V") || \
-    curl -fL -o "$S" "https://kojipkgs.fedoraproject.org/packages/kernel/$KV/${V#*-}/src/kernel-$V.src.rpm"
-fi
-rpm -K "$S"
+"$H/../fetch-srpm.sh" kernel "$V" "$S"
 PD=$(patchdir "$V"); [ -n "$PD" ] || { echo "no patches for kernel ${V%%-*} in $ROOT/patches/kernel"; exit 1; }
 PLAIN=${PLAIN:-}       # PLAIN=1: the fixes only (see the top of this file)
 PATCHES=("$PD"/[0-9]*.patch); [ -n "$PLAIN" ] || PATCHES+=("$PD"/extras/[0-9]*.patch)
@@ -78,14 +75,25 @@ open(p, "w").write(s)
 PY
 cat "${PATCHES[@]}" > "$B/SOURCES/linux-kernel-test.patch"
 [ -n "$PLAIN" ] || cp "$H/kernel-local" "$B/SOURCES/kernel-local"     # the extra config choices (Source3001)
-# test-apply on Fedora's tree
+# test-apply on Fedora's tree: only the files that Fedora's patch or ours touch are unpacked (the whole tree is 1.7 GB,
+# and /tmp is often in RAM). Every patch is tried, so that all those that need work are listed, not only the first.
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
-tar -xJf "$B/SOURCES/linux-$KV.tar.xz" -C "$T"
-(cd "$T/linux-$KV" && patch -p1 -s < "$B/SOURCES/patch-${KV%.*}-redhat.patch" && \
- for p in "${PATCHES[@]}"; do
-   out=$(patch -p1 --dry-run < "$p") || { echo "DOES NOT APPLY: $(basename "$p")"; echo "$out" | grep -i fail; exit 1; }
-   echo "$out" | grep -q fuzz && { echo "applies only with fuzz, check it: $(basename "$p")"; echo "$out" | grep fuzz; exit 1; }
-   patch -p1 -s < "$p"
- done)
+RP=$B/SOURCES/patch-${KV%.*}-redhat.patch
+sed -n -E 's#^(---|\+\+\+) [ab]/([^[:space:]]+).*#\2#p; s#^rename from ##p' "$RP" "$B/SOURCES/linux-kernel-test.patch" | sort -u | \
+  sed "s#^#linux-$KV/#" > "$T/files"
+tar -xJf "$B/SOURCES/linux-$KV.tar.xz" -C "$T" -T "$T/files" 2>/dev/null || true     # new files are not in the tarball
+cd "$T/linux-$KV"
+patch -p1 -s < "$RP" || { echo "Fedora's own patch does not apply: unexpected"; exit 1; }
+bad=0
+for p in "${PATCHES[@]}"; do
+  if ! out=$(patch -p1 -f --dry-run < "$p"); then
+    echo "DOES NOT APPLY: $(basename "$p")"; echo "$out" | grep -i -E "fail|can't find" || true; bad=1
+  elif grep -q fuzz <<< "$out"; then
+    echo "applies only with fuzz, check it: $(basename "$p")"; grep fuzz <<< "$out"; bad=1
+  fi
+  patch -p1 -f -s < "$p" >/dev/null || true
+done
+cd "$H"
+[ $bad = 0 ] || exit 2
 echo "== all ${#PATCHES[@]} patches apply cleanly on kernel-$V"
 rpmbuild -bs --define "_topdir $B" "$SPEC" | tail -1
