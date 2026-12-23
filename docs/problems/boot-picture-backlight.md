@@ -81,7 +81,7 @@ seamless hand-over, and it is what gets shown whenever nothing else owns the dis
 something clears it: a suspend and resume does, which is why the logo appeared at a logout right after boot
 and not later in the day.
 
-**Fix.** Kernel patch `0026` (`drm/i915/fbdev: discard the image inherited from the firmware…`) clears it
+**Fix.** Kernel patch `0026` (`drm/i915/fbdev: discard the image inherited from the BIOS…`) clears it
 once, the first time a program that owned the display closes it. Boot is unchanged; from then on the gap is
 plain black.
 

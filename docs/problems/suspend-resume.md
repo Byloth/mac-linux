@@ -17,7 +17,8 @@ goes through them in the order they were met:
 
 All of it concerns the deep sleep state (`mem_sleep` = `deep`, ACPI S3). The machine is booted with
 `acpi_osi=! acpi_osi=Darwin` on the kernel command line: the firmware's tables then behave as they do for the
-original system, which matters for three of the problems below.
+original system, which matters for three of the problems below. (Current kernels do this by themselves on Apple
+hardware; the parameters make it explicit.)
 
 Hibernation is a [separate page](./hibernation-wifi-resume).
 
@@ -213,14 +214,15 @@ rest of the graphics work and are only summarised here.
   powers it only while it is in use, so at suspend there is normally nothing to do.
 - **The Thunderbolt controller must be powered when the firmware resumes.** Cutting its power before a suspend
   left a machine that never woke. The patch that powers it off at idle (`0029`) therefore powers it back for
-  the duration of a system sleep. Asleep with the lid closed, the machine draws about 0.57 W, some 15 % of the
-  battery per day.
+  the duration of a system sleep. Asleep with the lid closed, the machine drew about 0.57 W, some 15 % of the
+  battery per day, in the one measurement made (3.7 hours on battery).
 
 ## Not explained
 
 Four times in early November a suspend never came back, with the journal ending at the moment of entry. No
 pattern was found in what preceded them and they did not reproduce in twenty test cycles. The one suspect is
-the memory read described under Wi-Fi, which is no longer reached; none has happened since, which is not proof.
+the memory read described under Wi-Fi, which is no longer reached; none has happened since (42 logged
+suspends between 12 November and 19 December, all resumed), which is not proof.
 
 Why a wake scheduled through the real-time clock is twenty seconds late, on both systems, was never looked
 into. It only affects tests.
@@ -231,8 +233,9 @@ into. It only affects tests.
 sudo tests/mac-selftest.sh --suspend
 ```
 
-One real suspend and resume, then: the cycle came back in time, Wi-Fi and Bluetooth are up, the discrete GPU is
-asleep again, the log is clean. To see where the time of a resume goes on your machine:
+One suspend and resume of the kernel (through `rtcwake`, which skips systemd and its hooks), then: the cycle came back in time, Wi-Fi and Bluetooth are up, the discrete GPU is
+asleep again, the log is clean. If only the Wi-Fi check fails, repeat with a real suspend from the menu before drawing
+conclusions. To see where the time of a resume goes on your machine:
 
 ```sh
 journalctl -k -b -o short-monotonic | grep -E "suspend entry|Enabling non-boot|CPU[0-9]+ is up|suspend exit"

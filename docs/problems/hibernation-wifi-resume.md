@@ -19,6 +19,14 @@ Three things are missing on a default installation of this machine.
 power-off. A swap file on the root filesystem does; with a lower priority than the zram device it stays unused
 in normal operation. With 16 GiB of RAM, a 16 GiB file is enough.
 
+::: warning Before you create it
+- **The image is a copy of your memory**, passwords, keys and open documents included, and it stays in the file after the
+  resume. If the root filesystem is not encrypted, whoever has the disk can read it. The machine this was developed on
+  has no disk encryption, and hibernating from an encrypted root was not tested.
+- This was done on an **ext4** root filesystem. Fedora Workstation installs on btrfs by default, where a swap file has
+  rules of its own (no copy-on-write, no compression, no snapshots of its subvolume). That case was not tried.
+:::
+
 **An initramfs that can resume.** The early boot environment has to find the image and load it. On Fedora that
 is systemd's `systemd-hibernate-resume`, which dracut only includes when it believes hibernation is in use.
 Asking for the `resume` dracut module explicitly makes every initramfs built from then on include it.
@@ -123,9 +131,14 @@ battery down. `services/standby/mac-sleep` replaces what `systemd-suspend.servic
 - below 50 %: after 3 hours;
 - on external power: stay suspended.
 
-Before each suspend it checks that hibernation can actually work (the swap file is on, the initramfs is set up to
-resume, the running Wi-Fi driver has the fix) and otherwise performs a plain suspend. A kernel without the patch
-is therefore never hibernated by it.
+Before each suspend it checks that hibernation can actually work (the swap file is on, dracut is configured to
+include resume support, the running Wi-Fi driver has the fix) and otherwise performs a plain suspend. A kernel without the patch
+is therefore never hibernated by it. It does not look inside the initramfs: a kernel whose initramfs was built before
+that configuration is not recognised.
+
+How much this has been tested: with the fix, three hibernations out of three came back, all on the same day and on
+external power, the last one through this policy with the delay shortened to two minutes. The policy's real delays, on
+battery, have not been observed yet.
 
 One cosmetic consequence is handled too: GRUB hides its menu only when the previous boot was flagged as
 successful, and Fedora sets that flag two minutes into a *new* session. A resumed session is not new, so the menu

@@ -20,7 +20,7 @@ drivers do not depend on the distribution.
 
 | Directory | Contents |
 | --- | --- |
-| `patches/` | Patches against named upstream versions: the kernel, mutter, GNOME Shell, GNOME Settings |
+| `patches/` | Patches against named upstream versions: the kernel, mutter, GNOME Shell, GNOME Settings, malcontent, TuneD |
 | `packaging/` | Scripts that turn a distribution's source package plus the patches into a new source package (Fedora) |
 | `drivers/` | Out-of-tree drivers (the FaceTime HD camera) |
 | `services/` | Programs that run in the user's session or as system hooks |
@@ -33,13 +33,14 @@ drivers do not depend on the distribution.
 | `tests/` | A self-test, feature by feature |
 | `docs/` | The documentation site (VitePress) |
 
-The repository is being filled in: the documentation site lists what is published so far and the
-[roadmap](https://byloth.github.io/mac-linux/roadmap) says what comes next.
+The [roadmap](https://byloth.github.io/mac-linux/roadmap) says what comes next.
 
 ## What is not here
 
-Nothing of Apple's: no firmware, no binaries, no tables copied from the machine. Where a fix needs a file that
-only your own Mac can provide, the documentation explains how to obtain it from your own installation.
+No code, firmware, image or binary of Apple's. Some *numbers* are the ones macOS uses on the MacBookPro11,5: the
+equalisation and dynamics of speakers and microphone, the equaliser presets of the Music application, the panel's
+brightness curve, the keyboard backlight's light curve, a few codec settings. The files that hold them say so. Where a
+fix needs a file that only Apple's software can provide, the documentation explains where to obtain it.
 
 ## How this was made
 

@@ -48,13 +48,13 @@ preemption. Those are the author's desktop preferences, they are disclosed in th
 
 ## Before you start
 
-- Fedora, with `rpm-build`, `dnf-plugins-core` (for `dnf builddep` and `dnf download`) and `git`.
+- Fedora, with `rpm-build`, `dnf5-plugins` (for `dnf builddep` and `dnf download`) and `git`.
 - A clone of the repository.
 - Free disk space: a kernel build needs tens of gigabytes; the other packages are small.
 - For anything that replaces the kernel: another kernel entry that you know works, left installed.
 
 ```sh
-sudo dnf install rpm-build dnf-plugins-core git
+sudo dnf install rpm-build dnf5-plugins git
 git clone https://github.com/Byloth/mac-linux.git
 ```
 
@@ -65,3 +65,17 @@ Fedora will offer its own newer builds of the same packages, without the patches
 them, which also means: when Fedora moves to a new version, you rebuild first, then update. A patch that no
 longer applies to the new version stops the script; that is the signal that the patch set needs work, and the
 repository's patch directories are per version for that reason.
+
+::: warning Security updates wait too
+With that file in place your system no longer receives Fedora's fixes for the kernel, mutter, GNOME Shell, GNOME
+Settings and TuneD, security fixes included, until patched packages of the new version exist. The prebuilt ones are
+made by one person and can lag by days or weeks. Neither GNOME Software nor `dnf check-upgrade` shows what is being
+held back; this does:
+
+```sh
+dnf advisory list --security
+```
+
+To go back to Fedora's packages, delete the file, disable the COPR repository if you enabled it, and run
+`sudo dnf distro-sync`. malcontent is not in the file: a newer Fedora build of it replaces the patched one.
+:::

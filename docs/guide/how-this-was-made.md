@@ -13,10 +13,10 @@ documentation: the audio codec's vendor registers, the graphics switch, the firm
 camera's signal processor. What a part expects was worked out from how it behaves and from how the machine's
 original system drives it, studied for the purpose of interoperability. What is published here is the result of
 that study in the form of original code and of descriptions of behaviour: registers, values, sequences, timings.
-No third-party code or binary is reproduced.
+No code or binary of Apple's is reproduced; some tables of values are macOS's own, and the files that hold them say so.
 
-Where a page relies on something that could only be learned that way, it says what was established and how you
-can confirm it on your own machine.
+Where a page relies on something that could only be learned that way, it says so, and where you can confirm it on your
+own machine it says how.
 
 ## Written with an AI model
 

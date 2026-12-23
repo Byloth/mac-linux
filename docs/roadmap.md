@@ -4,7 +4,7 @@ What is planned for this repository. Nothing here is a promise of a date.
 
 ## In progress
 
-- Nothing at the moment.
+- Rebasing the patches to the versions Fedora 45 ships now: kernel 7.3.10, mutter 51.2, GNOME Settings 51.2.1.
 
 ## Planned
 
@@ -21,7 +21,8 @@ What is planned for this repository. Nothing here is a promise of a date.
 - **Camera driver: rebase onto current upstream.** Our fork starts from facetimehd 0.7.0.1; upstream has since
   moved to 0.7.2 and has its own versions of several of our fixes. What remains ours (the power management above
   all) is to be rebased and offered upstream.
-- **Sending the kernel patches upstream.**
+- **Sending the patches upstream**: the kernel's, and the ones to mutter, GNOME Shell, GNOME Settings, TuneD and
+  malcontent.
 
 - **More models**: a MacBook Air and an iMac of the same period, starting from what the existing work already
   covers and measuring the rest.

@@ -20,8 +20,9 @@ Each downloads Fedora's source package for that version, test-applies the patche
 apply, and writes `~/mac-linux-build/<package>/rpmbuild/SRPMS/<package>-<version>.mac1.src.rpm`.
 
 Use the versions your Fedora has (`rpm -q mutter gnome-shell gnome-control-center malcontent tuned`). The
-patch directories in the repository say which versions they are for; at the time of writing the mutter and
-Settings patches have not been rebased to 51.2.
+patch directories in the repository say which versions they are for. At the time of writing the mutter and Settings
+patches are for 51.1 and have not been rebased to 51.2, which is what Fedora 45 ships now: the commands above still
+build 51.1, but installing it would replace a newer package with an older one.
 
 ## 2. Build
 
@@ -45,7 +46,8 @@ completeness.
 ## 3. Install
 
 ```sh
-sudo dnf install ~/mac-linux-build/mutter/rpmbuild/RPMS/x86_64/mutter-*.rpm
+cd ~/mac-linux-build/mutter/rpmbuild/RPMS
+sudo dnf install x86_64/mutter-5*.rpm noarch/mutter-common-5*.rpm
 ```
 
 Install every sub-package that you already have installed from the same source package together (mutter and
@@ -54,7 +56,7 @@ mutter-common, gnome-shell and gnome-shell-common, and so on): `rpm -qa 'mutter*
 mutter and GNOME Shell take effect at the next login, GNOME Settings the next time you open it.
 
 To go back to Fedora's build of a package: `sudo dnf distro-sync <package>` (after removing the exclusion file,
-if you installed it).
+if you installed it, and disabling the COPR repository, if you enabled it: `sudo dnf copr disable byloth/mac-linux`).
 
 ## What depends on what
 

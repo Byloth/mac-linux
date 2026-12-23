@@ -127,6 +127,9 @@ writes the register, which is why it worked.
 log says `VRAM moved (…), restoring`. Ten power cycles out of ten, about half a second off and a second and a
 half on at that time, with OpenGL and Vulkan working on the AMD GPU.
 
+Since Linux 7.3.4 the driver itself resets the card when it is loaded on a Mac that has the video memory at address 0,
+so both addresses agree from the start and the message no longer appears. The patch keeps the check as a safety net.
+
 ## It never powers off by itself
 
 **Symptom.** `amdgpu` reports `Runtime PM not available`. The GPU had to be powered off by hand, or by a
@@ -136,7 +139,7 @@ script at boot, and woken by hand.
 interface for the switch. Apple's switch is a different thing, already known to the driver but only for manual
 switching.
 
-**Fix.** Kernel patch `0003` (`drm/amdgpu: support the Apple gmux dual GPU power switching`) makes the driver
+**Fix.** Kernel patch `0003` (`drm/amdgpu: support the Apple gmux dual-GPU power switch on SI`) makes the driver
 treat a gmux machine as a hybrid one: the GPU is suspended when nothing uses it and the switch cuts its power;
 any use powers it back. The internal panel's connector does not count as "a display is connected", since the
 panel reports itself on both GPUs.

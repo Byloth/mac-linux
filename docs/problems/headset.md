@@ -45,8 +45,10 @@ three always read back the same value.
 
 **Cause.** That converter declares an input amplifier per input and has **one**. The generic code unmutes the
 input in use and then mutes the others, which here are the same amplifier: the last write wins, the converter
-ends up muted, and the mixer's record says otherwise so it never corrects it. Nobody had met this because
-nothing used that converter before.
+ends up muted, and the mixer's record says otherwise so it never corrects it. The stock driver never uses that
+converter, so the fault does not show there. Igor Chicherin had described the same cause two months earlier, in the
+headset patch of [mbp11-3-sound](https://github.com/IgorChicherin/mbp11-3-sound); his fix is one line
+(`single_adc_amp`).
 
 **Fix.** After the generic code is done, and whenever a recording starts, the driver writes the setting of
 the input in use once more.

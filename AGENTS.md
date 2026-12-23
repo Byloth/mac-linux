@@ -33,8 +33,8 @@ developed under; they exist because each of them was learned the hard way.
   can send full-scale noise to the speakers.
 - **Never log or print secrets.** Be careful with anything near authentication; do not dump objects or journals
   wholesale into files or the conversation.
-- **Nothing from Apple is in this repository and nothing of Apple's may be added to it.** The camera's firmware
-  and calibration file come from the person's own copy of Apple's software; the documentation says how.
+- **No code, firmware, image or binary of Apple's is in this repository, and none may be added to it.** The camera's
+  firmware and calibration file come from Apple's own software; `drivers/facetimehd/README.md` says how.
 
 ## How the repository is meant to be used
 
@@ -51,7 +51,8 @@ running it; do not write a wrapper that runs several.
 ## After each change
 
 - Run the relevant group of the self-test and read the values, not only the verdict.
-- For anything touching sleep: one real suspend and resume (`tests/mac-selftest.sh --suspend`), and for
+- For anything touching sleep: one real suspend and resume, from the menu or the lid, besides
+  `tests/mac-selftest.sh --suspend` (which goes through `rtcwake` and skips systemd's part), and for
   hibernation a real power-off and power-on, because the kernel's own test modes pass where the real thing
   fails (see `docs/problems/hibernation-wifi-resume.md`).
 - Report what you did, what you verified and how, and what you did not verify.

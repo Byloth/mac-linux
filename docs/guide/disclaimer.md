@@ -12,6 +12,15 @@ that no longer boots, or for damage to hardware.
   environment. Before any of them, make sure another boot entry that you know works is present and untouched,
   and that you know how to select it.
 - **Lost work.** Suspend and hibernation are, by nature, tested by making them fail. Save before you try.
+- **Memory written to disk.** Hibernation stores the contents of the RAM in the swap file: open documents, passwords,
+  keys. Without disk encryption they can be read by anyone who has the machine.
+- **Late security updates.** Patched packages replace the distribution's own, and a security fix reaches you only once
+  they have been rebuilt. See [Keeping them](./build/#keeping-them).
+- **Corrupted files with VT-d address translation on.** Do not boot these machines with `intel_iommu=on`, and check
+  distributions whose kernel turns it on by default (`CONFIG_INTEL_IOMMU_DEFAULT_ON=y`): owners of a MacBookPro11,4
+  and 11,5 report write errors and damaged files on the internal SSD, and a frozen discrete GPU
+  ([1](https://github.com/pop-os/linux/issues/478), [2](https://github.com/omacom/omarchy/issues/14160)). Fedora
+  leaves it off; when it is off, `ls /sys/kernel/iommu_groups` prints nothing.
 - **Hardware driven differently.** Some fixes switch power rails through the firmware's own methods (the
   discrete GPU, the Thunderbolt controller, the Wi-Fi module), change codec registers, or raise what the
   speakers are asked to do. They follow what the machine's original system does, as far as that could be

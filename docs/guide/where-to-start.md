@@ -26,8 +26,19 @@ preference, effective from the next boot.
 acpi_osi=! acpi_osi=Darwin radeon.si_support=0 amdgpu.si_support=1 amdgpu.dc=1
 ```
 
-On Fedora: `sudo grubby --update-kernel=ALL --args="…"`. The first two make the firmware treat the system as
-it treats macOS, which several fixes rely on; the others are for the AMD GPU.
+On Fedora, first on the default boot entry only, so that the others stay as they are:
+
+```sh
+sudo grubby --update-kernel=DEFAULT \
+    --args='acpi_osi=! acpi_osi=Darwin radeon.si_support=0 amdgpu.si_support=1 amdgpu.dc=1'
+```
+
+Restart. Once that has booted, the same command with `ALL` in place of `DEFAULT` covers the other kernels and the ones
+installed later. To undo: the same command with `--remove-args`.
+
+The first two parameters make the firmware treat the system as it treats macOS, which several fixes rely on. Current
+kernels already do this by themselves on Apple hardware; the parameters only make it explicit. The others are for the
+AMD GPU.
 
 ## 1. The kernel
 
@@ -35,7 +46,9 @@ Almost everything depends on it: suspend and resume, both GPUs, idle power, the 
 audio codec, Wi-Fi and Bluetooth, hibernation, the charge limit.
 
 [Build it](./build/kernel), or on Fedora install the prebuilt one from the COPR project named there. Boot it
-and run the [self-test](#check).
+and run the [self-test](#check) on what the kernel alone provides:
+`sudo tests/mac-selftest.sh --only log,kernel,gfx,tb,smc,bat,wifi,bt`. Two `gfx` checks (`gfx-fbc`, `gfx-fb-8bpc`) also
+need the patched mutter of step 5; the other groups belong to the later steps.
 
 ## 2. Configuration files
 
@@ -58,7 +71,8 @@ and the numbers do not.
 ## 4. Camera
 
 [`drivers/facetimehd`](https://github.com/Byloth/mac-linux/tree/main/drivers/facetimehd), built by DKMS for
-each kernel, plus the firmware and calibration file that you extract from your own system. See
+each kernel, plus the firmware and calibration file that you extract from Apple's software (the driver's README says
+how). See
 [Camera](/problems/camera).
 
 ## 5. The desktop
@@ -92,10 +106,10 @@ of [Boot picture and backlight](/problems/boot-picture-backlight).
 ```sh
 tests/mac-selftest.sh              # as your user
 sudo tests/mac-selftest.sh         # adds the checks that need root
-sudo tests/mac-selftest.sh --suspend   # also one real suspend and resume
+sudo tests/mac-selftest.sh --suspend   # also one suspend and resume, timed by the clock
 ```
 
-Each line is one fix, with the patch or service it belongs to; `--list` shows the groups and `--only` runs
+Each line is one check, with the patch or service it belongs to; `--list` shows the groups and `--only` runs
 some of them. A failure on a model other than the MacBookPro11,5 may only mean "not this model".
 
 ## Undoing

@@ -63,7 +63,7 @@ Three things kept FBC off, and each had to be found:
 
 **Fix.**
 
-- Kernel patch `0028` (`drm/i915/fbc: enable FBC by default on the Haswell MacBook Pros`), for the
+- Kernel patch `0028` (`drm/i915/fbc: enable FBC by default on the Haswell MacBookPro11,4/11,5`), for the
   MacBookPro11,4 and 11,5. `i915.enable_fbc=0` still turns it off. (Without the patch, `i915.enable_fbc=1` on
   the kernel command line does the same.)
 - mutter patch `0003` (`onscreen/native: Use an 8 bpc framebuffer for outputs…`): the compositor reads from

@@ -10,7 +10,9 @@ seconds in those boots.
 The controller is a Broadcom BCM20703A1 on USB (`05ac:8290`).
 
 **Fix.** Kernel patch `0022`: one standard USB request to the controller before the first Bluetooth command.
-Eighty reboots out of eighty with it, against five failures in twenty without, on the same kernel.
+With such a request first, eighty reboots out of eighty were good (forty with this code in the driver, forty with a
+separate program sending the same request), against five failures in twenty without, on the same kernel. In ordinary
+use since: none in the 26 boots logged between 26 November and 23 December.
 
 ## What was found
 
@@ -66,9 +68,9 @@ controller behaves so is not known.
   effect on the boot failures was tested and is **unproven** (two failures in twenty with it, five without:
   not significant). It is kept because it restores what the firmware expects, and may be dropped.
 
-One configuration file belongs here too, [`config/udev/50-mac-bt-no-autosuspend.rules`](https://github.com/Byloth/mac-linux/tree/main/config).
-It dates from the autosuspend theory. The login stall it was meant to cure was a consequence of the locked-up
-controller and is gone with the fix; no effect of the rule itself was ever measured.
+An udev rule that disabled USB autosuspend for this controller, from the days of the autosuspend theory, was dropped:
+btusb turns autosuspend back on when it binds, so the rule never had any effect. The login stall it was meant to cure
+was a consequence of the locked-up controller and is gone with the fix.
 
 ## Sleep
 
