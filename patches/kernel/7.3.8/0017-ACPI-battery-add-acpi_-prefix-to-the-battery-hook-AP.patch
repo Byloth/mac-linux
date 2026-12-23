@@ -1,14 +1,31 @@
-From ceecf9b1de1c20b7795f6c65a3911e076241ca4a Mon Sep 17 00:00:00 2001
-From: Matteo Bilotta <me@byloth.dev>
-Date: Sat, 7 Nov 2026 18:27:40 +0100
-Subject: [PATCH 17/33] ACPI: battery: prefix the battery hook API with acpi_
+From 262b7e677ae87d67ac3a339242ca5b330ba874c3 Mon Sep 17 00:00:00 2001
+From: Jordan Brough <jordan@brough.org>
+Date: Wed, 30 Sep 2026 22:26:33 +0000
+Subject: [PATCH 17/33] ACPI: battery: add acpi_ prefix to the battery hook API
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
 
-Mechanical rename battery_hook_{register,unregister} and devm_battery_hook_register to
-acpi_battery_hook_*, as a first step for sharing the hooks with the ACPI SBS driver.
-Same change as 0803-acpi-battery-hook-api-acpi-prefix.patch of Omarchy's linux-omarchy
-(github.com/omacom/omarchy-pkgs), redone on 7.2 with sed.
+Rename battery_hook_register(), battery_hook_unregister() and
+devm_battery_hook_register() to acpi_battery_hook_register(),
+acpi_battery_hook_unregister() and devm_acpi_battery_hook_register(), so
+that the exported ACPI battery hook API has a consistent namespace, and
+update all in-tree callers.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+No functional change.
+
+Signed-off-by: Jordan Brough <jordan@brough.org>
+Reviewed-by: Armin Wolf <W_Armin@gmx.de>
+Reviewed-by: Derek J. Clark <derekjohn.clark@gmail.com>
+Reviewed-by: Mark Pearson <mpearson-lenovo@squebb.ca>
+Reviewed-by: Antheas Kapenekakis <lkml@antheas.dev>
+Acked-by: Sebastian Reichel <sebastian.reichel@collabora.com> # power-supply
+Acked-by: Ilpo Järvinen <ilpo.jarvinen@linux.intel.com>
+[ rjw: Extended to two missing users of devm_acpi_battery_hook_register() ]
+Link: https://patch.msgid.link/20260930222650.1883805-2-jordan@brough.org
+Signed-off-by: Rafael J. Wysocki <rafael.j.wysocki@intel.com>
+[ Matteo Bilotta: commit e8303c339ce4 upstream (in mainline after 7.4); the rename as in 0803 of the Omarchy kernel,
+  github.com/omacom/omarchy-pkgs, redone for the callers in this tree ]
 ---
  drivers/acpi/battery.c                       | 30 ++++++++++----------
  drivers/platform/x86/asus-wmi.c              |  4 +--

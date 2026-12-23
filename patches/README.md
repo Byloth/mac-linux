@@ -24,12 +24,16 @@ git am /path/to/patches/<project>/<version>/*.patch
 or, on an unpacked source tree without git, one by one in order:
 
 ```sh
-for p in /path/to/patches/<project>/<version>/*.patch; do patch -p1 < "$p"; done
+for p in /path/to/patches/<project>/<version>/*.patch; do patch -p1 -F0 < "$p" || break; done
 ```
 
+`-F0` matters: with its default tolerance `patch` can put a hunk into the wrong function of a newer version, and the
+result compiles.
+
 The patches of a set are meant to be applied all together, in order: later ones build on earlier ones.
-Patches that depend on the machine check for it at run time (DMI name, a device's subsystem ID, an ACPI method),
-so the kernel set is safe to carry on a kernel that also runs on other hardware.
+Most patches that depend on the machine check for it at run time (DMI name, a device's subsystem ID, an ACPI method).
+Some of the kernel's only check for Apple's graphics switch: do not run that kernel on a Mac with a T2 chip and an AMD
+GPU (see [Supported models](https://byloth.github.io/mac-linux/models/)).
 
 ## Licence
 

@@ -1,7 +1,7 @@
 # Kernel patches for Linux 7.3.8
 
 Base: `v7.3.8` of the stable tree. They also apply on top of Fedora's `kernel-7.3.8-300.fc45` source (which is
-7.3.8 plus Fedora's own patch).
+7.3.8 plus Fedora's own patch), and to 7.3.9. They do not apply to 7.3.10 (patch `0003`, and the scheduler in `extras/`).
 
 Verified on: MacBookPro11,5.
 
@@ -23,9 +23,9 @@ Verified on: MacBookPro11,5.
 | [`0014`](0014-ALSA-hda-cs420x-use-the-MacBookPro11-fixup-for-the-M.patch) | ALSA: hda/cs420x: use the MacBookPro11 fixup for the MacBookPro11,4/11,5 |  |
 | [`0015`](0015-drm-amdgpu-keep-an-Apple-gmux-discrete-GPU-that-driv.patch) | drm/amdgpu: keep an Apple gmux discrete GPU that drives the panel powered |  |
 | [`0016`](0016-drm-i915-use-four-DDI-A-lanes-for-eDP-when-no-VGA-po.patch) | drm/i915: use four DDI A lanes for eDP when no VGA port shares them |  |
-| [`0017`](0017-ACPI-battery-prefix-the-battery-hook-API-with-acpi_.patch) | ACPI: battery: prefix the battery hook API with acpi_ |  |
-| [`0018`](0018-ACPI-battery-share-the-battery-hooks-with-the-ACPI-S.patch) | ACPI: battery: share the battery hooks with the ACPI SBS driver |  |
-| [`0019`](0019-hwmon-applesmc-add-a-battery-charge-limit-through-BC.patch) | hwmon: applesmc: add a battery charge limit through BCLM |  |
+| [`0017`](0017-ACPI-battery-add-acpi_-prefix-to-the-battery-hook-AP.patch) | ACPI: battery: add acpi_ prefix to the battery hook API | Jordan Brough |
+| [`0018`](0018-ACPI-battery-add-unified-battery-hook-mechanism.patch) | ACPI: battery: add unified battery hook mechanism | Jordan Brough |
+| [`0019`](0019-hwmon-applesmc-add-charge_control_end_threshold-supp.patch) | hwmon: (applesmc) add charge_control_end_threshold support | Jordan Brough |
 | [`0020`](0020-wifi-brcmfmac-Improve-D3-substate-entering-timeout-h.patch) | wifi: brcmfmac: Improve D3 substate entering timeout handling | Sebastian Reichel |
 | [`0021`](0021-wifi-brcmfmac-pcie-let-Apple-s-ACPI-power-the-module.patch) | wifi: brcmfmac: pcie: let Apple's ACPI power the module off across sleep |  |
 | [`0022`](0022-Bluetooth-btusb-send-a-standard-request-to-Apple-Bro.patch) | Bluetooth: btusb: send a standard request to Apple Broadcom controllers before the first HCI command |  |
@@ -41,8 +41,9 @@ Verified on: MacBookPro11,5.
 | [`0032`](0032-wifi-brcmfmac-pcie-take-the-device-down-for-hibernat.patch) | wifi: brcmfmac: pcie: take the device down for hibernation and probe it again |  |
 | [`0033`](0033-ALSA-hda-cs420x-no-thump-when-the-codec-wakes-up-on-.patch) | ALSA: hda/cs420x: no thump when the codec wakes up on the MacBookPro11,4/11,5 |  |
 
-Two patches are other people's work, carried here because this machine needs them; their authorship and
-sign-offs are kept as they were posted.
+Five patches are other people's work (`0013`, `0017`–`0020`), carried here because this machine needs them; their
+authorship and sign-offs are kept as they were posted. `0017` and `0018` are in mainline since after 7.4, `0020` is in
+7.4. Until 23 December 2026 `0017`–`0019` were published here under the wrong author's name.
 
 Areas, roughly: `0001`–`0004`, `0012`, `0015`, `0016`, `0024`–`0026`, `0028` graphics (the discrete GPU behind
 the graphics switch, the panel link, framebuffer compression); `0005`, `0013`, `0014`, `0031`, `0033` audio; `0006` the

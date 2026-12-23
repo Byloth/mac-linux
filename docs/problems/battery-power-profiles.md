@@ -17,11 +17,13 @@ its hook and no attribute appeared. Drivers attach such attributes to batteries 
 hooks", and those only run for batteries of the ordinary ACPI kind; Apple laptops present theirs through the
 Smart Battery System driver, which the hooks never see.
 
-**Fix.** Three kernel patches, adapted from the ones carried by the
-[Omarchy](https://github.com/omacom/omarchy-pkgs) kernel, whose authors are named in each patch:
+**Fix.** Three kernel patches by **Jordan Brough**, taken from the [Omarchy](https://github.com/omacom/omarchy-pkgs)
+kernel and adapted to the version used here. The first two are in mainline Linux since after 7.4
+([1](https://git.kernel.org/linus/e8303c339ce44780b6ab40c0cf51836c426a415f),
+[2](https://git.kernel.org/linus/da5dd2f71d0a61c007534676bc79e2542831a675)):
 
 - `0017` and `0018` move the battery hooks into a part shared by both kinds of battery;
-- `0019` (`hwmon: applesmc: add a battery charge limit…`) exposes the limit, from 20 to 100 %. It reads the
+- `0019` (`hwmon: (applesmc) add charge_control_end_threshold support`) exposes the limit, from 20 to 100 %. It reads the
   value back after writing it, because the SMC silently ignores values it does not accept, and it also moves
   the point at which the charger's light turns green to just below the limit.
 

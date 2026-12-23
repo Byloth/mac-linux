@@ -1,18 +1,36 @@
-From cc50770d5c57304ae028b02c0cffd37f1b744338 Mon Sep 17 00:00:00 2001
-From: Matteo Bilotta <me@byloth.dev>
-Date: Sat, 7 Nov 2026 18:28:49 +0100
-Subject: [PATCH 19/33] hwmon: applesmc: add a battery charge limit through
- BCLM
+From 7e57da4ad13a7598d5ba10ed9d00609dfa944429 Mon Sep 17 00:00:00 2001
+From: Jordan Brough <jordan@brough.org>
+Date: Wed, 30 Sep 2026 16:26:35 -0600
+Subject: [PATCH 19/33] hwmon: (applesmc) add charge_control_end_threshold
+ support
 
-Expose the SMC key BCLM (charge limit in percent, 20-100) as charge_control_end_threshold
-of the battery, through an ACPI battery hook and a power supply extension. The value is
-read back because the SMC ignores values it does not accept. BFCL (when the MagSafe LED
-turns green) is set 3 points below the limit. The MacBookPro11,5 SMC has both keys
-(BCLM 100, BFCL 95 under macOS).
-From 0805-hwmon-applesmc-charge-control-end-threshold.patch of Omarchy's linux-omarchy
-(github.com/omacom/omarchy-pkgs), context adapted to 7.2.
+Intel MacBooks keep the battery charge limit in the SMC key BCLM, and
+some also have BFCL, which sets the threshold for the MagSafe LED.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Expose BCLM as charge_control_end_threshold through the power_supply
+extension API, attached to the battery with the ACPI battery hooks.
+
+Below 100%, BFCL is set 3 points below BCLM so that the LED turns green
+before charging stops. On a MacBookAir6,2 the LED turns green about 0.75
+points above BFCL and charging stops about 0.25 points below BCLM, so
+this leaves about 2 points; other models were not measured. BFCL is only
+written if the SMC has the key, and a failure to write it is only logged.
+
+The SMC ignores BCLM values it does not accept but still reports
+success, so read the value back and return -EINVAL if it was not applied.
+
+Limits below 20 are rejected. 20 is known to work and 10 is not accepted
+by the SMC on the hardware tested; the exact floor in between was not
+determined.
+
+Serialize the writes with applesmc_bat_lock, and notify userspace of
+changes with power_supply_changed().
+
+Tested-by: Michal Szpakowski <michi.szpakowski@gmail.com>
+Signed-off-by: Jordan Brough <jordan@brough.org>
+Link: https://patch.msgid.link/20260930222650.1883805-4-jordan@brough.org
+[ Matteo Bilotta: v3 as posted, not merged yet; taken from 0805 of the Omarchy kernel,
+  github.com/omacom/omarchy-pkgs, context adapted to 7.3. The MacBookPro11,5 SMC has both keys ]
 ---
  drivers/hwmon/Kconfig    |   1 +
  drivers/hwmon/applesmc.c | 146 +++++++++++++++++++++++++++++++++++++++

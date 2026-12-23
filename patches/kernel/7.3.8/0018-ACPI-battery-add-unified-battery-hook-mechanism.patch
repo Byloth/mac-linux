@@ -1,17 +1,33 @@
-From 69d4b9a319f90ea9a3883106eb5d91fabb248d19 Mon Sep 17 00:00:00 2001
-From: Matteo Bilotta <me@byloth.dev>
-Date: Sat, 7 Nov 2026 18:28:07 +0100
-Subject: [PATCH 18/33] ACPI: battery: share the battery hooks with the ACPI
- SBS driver
+From ee81fd75f0625ee3b2ab1e81c8a6a0366e2d0940 Mon Sep 17 00:00:00 2001
+From: Jordan Brough <jordan@brough.org>
+Date: Wed, 30 Sep 2026 22:26:34 +0000
+Subject: [PATCH 18/33] ACPI: battery: add unified battery hook mechanism
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
 
-Move the battery hook list into battery_hooks.c (CONFIG_ACPI_BATTERY_HOOKS, selected by
-ACPI_BATTERY and ACPI_SBS) and let sbs.c run the hooks on its batteries too. Apple
-laptops expose their battery through SBS (SBS0), so hooks like applesmc's charge
-limit never saw it.
-From 0804-acpi-battery-unified-hooks-acpi-sbs.patch of Omarchy's linux-omarchy
-(github.com/omacom/omarchy-pkgs), context adapted to 7.2.
+The battery hook API only works with ACPI Control Method batteries
+(battery.c). Machines with a Smart Battery System battery (sbs.c) have no
+equivalent, so drivers cannot attach extra power_supply properties to them.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Move the hook list and registration code out of battery.c into a new
+battery_hooks.c that both battery.c and sbs.c use, through
+acpi_battery_add_hooks() and acpi_battery_remove_hooks(), which are
+exported in the ACPI_BATTERY_HOOKS namespace. The exported hook functions
+are unchanged.
+
+The new file is built only when ACPI_BATTERY or ACPI_SBS is, through a
+hidden ACPI_BATTERY_HOOKS symbol that they select. Since the hook lists
+now live there, registered hooks stay registered when battery.ko or
+sbs.ko is reloaded, and battery_hook_exit() is no longer needed.
+
+Suggested-by: Thomas Weißschuh <linux@weissschuh.net>
+Signed-off-by: Jordan Brough <jordan@brough.org>
+[ rjw: Trimmed the subject ]
+Link: https://patch.msgid.link/20260930222650.1883805-3-jordan@brough.org
+Signed-off-by: Rafael J. Wysocki <rafael.j.wysocki@intel.com>
+[ Matteo Bilotta: commit da5dd2f71d0a upstream (in mainline after 7.4); taken from 0804 of the Omarchy kernel,
+  github.com/omacom/omarchy-pkgs, context adapted to 7.3 ]
 ---
  drivers/acpi/Kconfig         |   5 ++
  drivers/acpi/Makefile        |   1 +

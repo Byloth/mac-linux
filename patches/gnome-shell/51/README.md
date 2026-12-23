@@ -1,6 +1,7 @@
 # GNOME Shell patches for 51
 
-Base: GNOME Shell 51.1; they apply unchanged to 51.2.
+Base: GNOME Shell 51.1; they apply unchanged to 51.2, where `0001` is redundant: the fix is upstream
+([!4512](https://gitlab.gnome.org/GNOME/gnome-shell/-/merge_requests/4512)).
 
 Verified on: MacBookPro11,5.
 
