@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- Settings of the MacBookPro11,5 additions.
-     Read by mac-autobrightness, mac-touchpad-props, mac-speakers and mac-daylight; shown in GNOME Settings by our
-     gnome-control-center patches (Displays, Mouse & Touchpad, Sound and Appearance panels), which hide the rows when
+     Read by mac-autobrightness, mac-kbd-backlight, mutter (our patch), mac-speakers and mac-daylight; shown in
+     GNOME Settings by our gnome-control-center patches (Displays, Mouse & Touchpad, Sound and Appearance panels), which hide the rows when
      this schema is not installed. -->
 <schemalist>
   <schema id="io.github.byloth.mac-linux.autobrightness" path="/io/github/byloth/mac-linux/autobrightness/">
@@ -57,15 +57,15 @@
       <range min="0.1" max="1.0"/>
       <default>0.4</default>
       <summary>Two-finger scroll speed</summary>
-      <description>Factor applied to the motion two fingers share (1.0 = libinput's default). Applied at the
-        next login.</description>
+      <description>Factor applied to the motion two fingers share (1.0 = libinput's default). Applied
+        at once, by our mutter patch.</description>
     </key>
     <key name="pinch-speed" type="d">
       <range min="0.5" max="2.0"/>
       <default>1.0</default>
       <summary>Pinch speed</summary>
-      <description>Factor applied to the fingers' motion relative to each other: pinch-to-zoom and rotation
-        (1.0 = unchanged). Applied at the next login.</description>
+      <description>Factor applied to the fingers' motion relative to each other: pinch-to-zoom (1.0 =
+        unchanged). Applied at once, by our mutter patch.</description>
     </key>
   </schema>
   <schema id="io.github.byloth.mac-linux.speakers" path="/io/github/byloth/mac-linux/speakers/">

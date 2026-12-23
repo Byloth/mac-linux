@@ -8,6 +8,8 @@ ExecStart=%h/.local/bin/mac-energy
 Restart=always
 RestartSec=10
 Nice=10
+# which programs were in use and when: for the user only
+UMask=0077
 
 [Install]
 WantedBy=default.target

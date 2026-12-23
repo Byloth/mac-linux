@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
 # MacBookPro11,5: what "suspend" does.
 # Run by systemd-suspend.service in place of "systemd-sleep suspend" (drop-in 10-mac-standby.conf).
 # Like macOS's standby on this machine (pmset: standbydelayhigh 86400, standbydelaylow 10800,

@@ -7,11 +7,12 @@
 # Hibernation itself must already work (swap file, initramfs, kernel patch 0032): see README.md. The wrapper
 # checks this before every suspend and falls back to a plain suspend, so installing it early is harmless.
 set -e
+case "${1:-}" in ""|--remove) ;; *) echo "unknown option: $1"; sed -n '3,/^set -e/s/^#   */  /p' "$0"; exit 2 ;; esac
 [ "$(id -u)" = 0 ] || { echo "system level: run with sudo"; exit 1; }
 H=$(dirname "$(readlink -f "$0")")
 X=/usr/local/libexec/mac-sleep; D=/etc/systemd/system/systemd-suspend.service.d/10-mac-standby.conf
 K=/usr/lib/systemd/system-sleep/mac-bootflag-sleep.sh
-if [ "${1:-}" = --remove ]; then rm -fv $D $X $K /etc/mac-standby-test; systemctl daemon-reload; exit 0; fi
+if [ "${1:-}" = --remove ]; then rm -fv $D $X $K /etc/mac-standby-test /run/systemd/sleep.conf.d/90-mac-standby.conf; systemctl daemon-reload; exit 0; fi
 install -D -m 0755 "$H/mac-sleep" $X
 install -D -m 0755 "$H/mac-bootflag-sleep.sh" $K
 install -D -m 0644 "$H/10-mac-standby.conf" $D

@@ -5,6 +5,7 @@
 #   ./install.sh            install or update, enable and start (user level, no sudo)
 #   ./install.sh --remove   stop and remove
 set -e
+case "${1:-}" in ""|--remove) ;; *) echo "unknown option: $1"; sed -n '3,/^set -e/s/^#   */  /p' "$0"; exit 2 ;; esac
 [ "$(id -u)" != 0 ] || { echo "user level: run without sudo"; exit 1; }
 H=$(dirname "$(readlink -f "$0")"); U=~/.config/systemd/user
 if [ "${1:-}" = --remove ]; then

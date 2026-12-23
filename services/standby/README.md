@@ -13,10 +13,18 @@ empty its battery:
 
 These are the delays the original system uses on this machine.
 
-**It never hibernates a system that cannot resume.** Before each suspend `mac-sleep` checks that the swap file is
-on, that the initramfs is set up to resume, and that the running Wi-Fi driver has the hibernation fix (kernel
+**It checks first that hibernation can work.** Before each suspend `mac-sleep` checks that the swap file is on, that
+dracut is configured to put resume support in the initramfs (it does not look inside the image: a kernel whose initramfs
+was built before that configuration is not recognised), and that the running Wi-Fi driver has the hibernation fix (kernel
 patch `0032`, without which this machine hangs with a black screen at power-on). If any of these is missing it
 performs a plain suspend and says so in the journal (`journalctl -t mac-sleep`).
+
+On external power the machine still wakes for a moment each time the delay ends, finds the power connected and goes
+back to sleep.
+
+> [!WARNING]
+> Hibernation writes the content of the memory to the swap file: open documents, passwords and keys that programs
+> hold. On a disk that is not encrypted, whoever has the disk can read it, also after the machine has resumed.
 
 ## Requirements
 

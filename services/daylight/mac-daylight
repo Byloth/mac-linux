@@ -31,11 +31,13 @@ Settings file (state and advanced options): ~/.config/mac-daylight/settings.json
 Usage: mac-daylight run | mac-daylight show [YYYY-MM-DD]
 """
 import datetime as dt
+import functools
 import glob
 import json
 import math
 import os
 import sys
+import time
 
 from gi.repository import Gio, GLib
 
@@ -74,10 +76,11 @@ def log(msg):
 # ---- sun ----
 
 def sun_times(date, lat, lon, angle):
-    """(morning, evening) local datetimes when the sun is at `angle` degrees, or None in polar day/night"""
-    jd = dt.datetime(date.year, date.month, date.day, 12).toordinal() + 1721424.5
-    n = math.ceil(jd - 2451545.0 + 0.0008)
-    j_star = n - lon / 360.0
+    """(morning, evening) local datetimes when the sun is at `angle` degrees. On the days it never gets there: both at
+    solar noon if it stays below, half a day before and after noon if it stays above."""
+    noon = dt.datetime(date.year, date.month, date.day, 12).astimezone()
+    days = (noon - dt.datetime(2000, 1, 1, 12, tzinfo=dt.timezone.utc)) / dt.timedelta(days=1)
+    j_star = round(days + lon / 360.0) - lon / 360.0        # the solar noon nearest to the clock's noon
     m = math.radians((357.5291 + 0.98560028 * j_star) % 360)
     c = 1.9148 * math.sin(m) + 0.0200 * math.sin(2 * m) + 0.0003 * math.sin(3 * m)
     lam = math.radians((math.degrees(m) + c + 180 + 102.9372) % 360)
@@ -85,9 +88,7 @@ def sun_times(date, lat, lon, angle):
     decl = math.asin(math.sin(lam) * math.sin(math.radians(23.4397)))
     phi = math.radians(lat)
     cos_w = (math.sin(math.radians(angle)) - math.sin(phi) * math.sin(decl)) / (math.cos(phi) * math.cos(decl))
-    if abs(cos_w) > 1:
-        return None
-    w = math.degrees(math.acos(cos_w))
+    w = math.degrees(math.acos(max(-1.0, min(1.0, cos_w))))
 
     def local(j):
         utc = dt.datetime(2000, 1, 1, 12, tzinfo=dt.timezone.utc) + dt.timedelta(days=j - 2451545.0)
@@ -99,8 +100,7 @@ def sun_times(date, lat, lon, angle):
 def coordinates(s):
     if s.get("location") == "manual":
         return float(s["latitude"]), float(s["longitude"])
-    lat, lon = Gio.Settings.new("org.gnome.settings-daemon.plugins.color").get_value(
-        "night-light-last-coordinates").unpack()
+    lat, lon = night_light().get_value("night-light-last-coordinates").unpack()
     if not (-90 <= lat <= 90 and -180 <= lon <= 180):      # never set: (91, 181)
         raise ValueError("GNOME has no location yet (turn on location services, or set \"location\": \"manual\", "
                          f"\"latitude\", \"longitude\" in {CONF})")
@@ -112,8 +112,6 @@ def schedule(date, s):
     lat, lon = coordinates(s)
     twi = sun_times(date, lat, lon, s["twilight_angle"])
     sun = sun_times(date, lat, lon, SUNRISE_ANGLE)
-    if not sun or not twi:
-        raise ValueError(f"no sunrise/twilight on {date} at {lat}, {lon}")
     return {"dawn_start": twi[0], "sunrise": sun[0], "sunset": sun[1], "dusk_end": twi[1]}
 
 
@@ -128,8 +126,14 @@ def ours(uri):
     return None
 
 
+@functools.cache
 def background():
     return Gio.Settings.new("org.gnome.desktop.background")
+
+
+@functools.cache
+def night_light():
+    return Gio.Settings.new("org.gnome.settings-daemon.plugins.color")
 
 
 def daylight_settings():
@@ -260,8 +264,9 @@ def restore_wallpaper(s):
 
 def full_night(now, s):
     """True from the end of the evening fade to the start of the morning fade"""
-    today = schedule(now.date(), s)
-    return now >= today["dusk_end"] or now < today["dawn_start"]
+    # the days around too: far from the equator dusk can end after midnight
+    days = [schedule(now.date() + dt.timedelta(days=d), s) for d in (-1, 0, 1)]
+    return not any(d["dawn_start"] <= now < d["dusk_end"] for d in days)
 
 
 def set_style(dark):
@@ -287,7 +292,8 @@ class Daylight:
         self.enabled_settings = daylight_settings()
         if self.enabled_settings:
             self.enabled_settings.connect("changed::enabled", self.on_enabled_changed)
-        self.update(force=True)
+        self.last_error = None
+        self.tick()
         GLib.timeout_add_seconds(TICK_S, self.tick)
         bus = Gio.bus_get_sync(Gio.BusType.SYSTEM)
         bus.signal_subscribe("org.freedesktop.login1", "org.freedesktop.login1.Manager", "PrepareForSleep",
@@ -338,11 +344,16 @@ class Daylight:
     def tick(self):
         try:
             self.update()
-        except ValueError as e:
-            log(f"not updated: {e}")
+            self.last_error = None
+        except (ValueError, OSError, GLib.Error) as e:      # no location yet, disk full: tried again at the next tick
+            self.date = None
+            if str(e) != self.last_error:
+                log(f"not updated: {e}")
+            self.last_error = str(e)
         return True
 
     def update(self, force=False):
+        time.tzset()                        # the time zone may have changed since the last tick
         now = dt.datetime.now().astimezone()
         coords = coordinates(self.s)
         if coords != self.coords or now.date() != self.date:
@@ -362,7 +373,7 @@ class Daylight:
             sch = schedule(self.date, self.s)
             if self.s.get("wallpaper", True):
                 self.watch(set_wallpaper(self.date, self.s, sch))
-            log(f"{self.date} at {coords[0]:.4f}, {coords[1]:.4f}: dawn {sch['dawn_start']:%H:%M}, "
+            log(f"{self.date}: dawn {sch['dawn_start']:%H:%M}, "        # not where: the journal is not the place for it
                 f"sunrise {sch['sunrise']:%H:%M}, sunset {sch['sunset']:%H:%M}, dusk {sch['dusk_end']:%H:%M}")
         night = full_night(now, self.s)
         if self.s.get("style", True) and (force or night != self.night):

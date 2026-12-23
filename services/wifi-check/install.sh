@@ -5,6 +5,7 @@
 #   sudo ./install.sh            install (system level)
 #   sudo ./install.sh --remove   remove
 set -e
+case "${1:-}" in ""|--remove) ;; *) echo "unknown option: $1"; sed -n '3,/^set -e/s/^#   */  /p' "$0"; exit 2 ;; esac
 [ "$(id -u)" = 0 ] || { echo "system level: run with sudo"; exit 1; }
 H=$(dirname "$(readlink -f "$0")")
 X=/usr/local/libexec/mac-wifi-check; K=/usr/lib/systemd/system-sleep/mac-wifi-check-sleep.sh

@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
 # MacBookPro11,5 systemd-sleep hook.
 # GRUB hides its menu only when the previous boot was flagged successful, and clears the flag at every start.
 # Fedora sets it two minutes into a new session; a session resumed from hibernation is not a new one, so after

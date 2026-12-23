@@ -1,4 +1,5 @@
 #!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-2.0-or-later
 """MacBookPro11,5: remember the last power
 profile chosen on battery and the last one chosen on AC, and bring it back when the power source changes (and at
 login). tuned-ppd alone keeps one profile for both sources.

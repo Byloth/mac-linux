@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
 # MacBookPro11,5: run 8 s after
 # each resume by mac-wifi-check-sleep.sh. Asks the BCM43602 firmware for something trivial (iw dev ... info: channel
 # and tx power, which go to the firmware); if the request times out (brcmf_msgbuf_query_dcmd: Timeout), the firmware
@@ -8,6 +9,7 @@ for d in /sys/class/net/*; do
   [ "$(basename "$(readlink -f "$d/device/driver" 2>/dev/null)")" = brcmfmac ] && IF=$(basename "$d") && break
 done
 [ -n "$IF" ] || { echo "no brcmfmac interface"; exit 0; }
+command -v iw >/dev/null || { echo "iw is not installed: the firmware cannot be checked"; exit 0; }
 t0=$(date +%s)
 timeout 15 iw dev "$IF" info >/dev/null 2>&1
 if journalctl -k --since "@$t0" -o cat | grep -q "brcmf_msgbuf_query_dcmd: Timeout"; then

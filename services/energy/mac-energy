@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """
 mac-energy: battery history and per-app energy use, like macOS's and Android's battery pages (MacBookPro11,5).
-See the documentation (https://byloth.github.io/mac-linux/), "Battery usage".
+See the documentation (https://byloth.github.io/mac-linux/), "GNOME fixes and additions".
 
 - Battery level: every 60 s the percentage and state from UPower's display device (also on AC), for the chart.
 - Energy per app, on battery only (UPower OnBattery: the battery's own state flickers to "discharging" near full
@@ -28,7 +28,6 @@ import sqlite3
 import sys
 import time
 
-import gi
 from gi.repository import Gio, GLib
 
 ENERGY_INTERVAL_S = 30
@@ -108,11 +107,25 @@ def app_cgroups():
     return res
 
 
+def keep_running(tick):
+    """a failed write (disk full, database locked) costs that sample only: GLib drops a timer whose callback raises"""
+    def run(self):
+        try:
+            tick(self)
+        except sqlite3.Error as e:
+            log(f"{tick.__name__}: {e}")
+            self.db.rollback()
+        return True
+    return run
+
+
 class Energy:
     def __init__(self):
         os.makedirs(STATE, exist_ok=True)
         self.db = sqlite3.connect(os.path.join(STATE, "energy.db"))
         self.db.executescript("""
+            PRAGMA journal_mode = WAL;      -- one row a minute: without it every commit waits for the disk three times
+            PRAGMA synchronous = NORMAL;
             CREATE TABLE IF NOT EXISTS level (ts INTEGER PRIMARY KEY, pct REAL, charging INTEGER);
             CREATE TABLE IF NOT EXISTS power (ts INTEGER PRIMARY KEY, watts REAL);
             CREATE TABLE IF NOT EXISTS usage (hour INTEGER, app TEXT, wh REAL, cpu_s REAL,
@@ -144,6 +157,7 @@ class Energy:
         self.prev = (time.monotonic(), app_cgroups(), cpu_usec(os.path.join(USER_CG, "session.slice")) or 0,
                      total_busy_usec())
 
+    @keep_running
     def level_tick(self):
         pct = self.prop("Percentage")
         if pct is not None:
@@ -157,6 +171,7 @@ class Energy:
             "SELECT watts FROM power WHERE ts > ? ORDER BY watts", (int(time.time()) - 86400,))]
         return rows[int(len(rows) * BASE_PERCENTILE)] if len(rows) >= 10 else None
 
+    @keep_running
     def energy_tick(self):
         t0, apps0, shell0, busy0 = self.prev
         self.snapshot()
@@ -165,7 +180,8 @@ class Energy:
             return True
         watts = self.prop("EnergyRate") or 0.0
         dt = t1 - t0
-        if watts <= 0 or dt <= 0 or dt > 3 * ENERGY_INTERVAL_S:     # no reading, or after a suspend
+        # no reading, or the service was held up (time asleep does not count: time.monotonic() stops with the machine)
+        if watts <= 0 or dt <= 0 or dt > 3 * ENERGY_INTERVAL_S:
             return True
         now = int(time.time())
         self.db.execute("INSERT OR REPLACE INTO power VALUES (?, ?)", (now, watts))
@@ -187,6 +203,7 @@ class Energy:
         self.db.commit()
         return True
 
+    @keep_running
     def cleanup(self):
         old = int(time.time()) - KEEP_S
         for table, col in (("level", "ts"), ("power", "ts"), ("usage", "hour")):

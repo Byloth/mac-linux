@@ -1,5 +1,0 @@
-# MacBookPro11,5: the internal Broadcom Bluetooth controller
-# (05ac:8290, usb 1-8, with HID interfaces) sometimes fails to respond to USB autosuspend
-# ("Failed to suspend device, error -110", 5 s timeout) and blocks whoever opens the input
-# devices (GNOME Shell at login stalls for ~5 s). Keep it always powered on.
-ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="05ac", ATTR{idProduct}=="8290", TEST=="power/control", ATTR{power/control}="on"

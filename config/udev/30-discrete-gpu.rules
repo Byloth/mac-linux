@@ -1,5 +1,5 @@
 # MacBookPro11,5: replaces /usr/lib/udev/rules.d/30-discrete-gpu.rules of switcheroo-control 3.0 (same file name in
-# /etc wins). See the documentation (https://byloth.github.io/mac-linux/), "EBUSY at login when the dGPU is asleep".
+# /etc wins). See the documentation (https://byloth.github.io/mac-linux/), "The two GPUs".
 #
 # The packaged rule runs switcheroo-control-check-discrete-amdgpu on EVERY uevent of the amdgpu DRM devices. The helper
 # opens the primary node (/dev/dri/card0) as root: that wakes the runtime-suspended GPU (1 s) and, when the node has no

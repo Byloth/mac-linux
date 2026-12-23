@@ -16,6 +16,7 @@ import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
+import * as Gettext from 'gettext';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
@@ -98,6 +99,8 @@ class DgpuToggle extends QuickMenuToggle {
             title: gpu.name,
             gicon,
             toggleMode: false,
+            // for screen readers, as on the Shell's own toggles (its string and translation)
+            menuButtonAccessibleName: Gettext.dgettext('gnome-shell', 'Open menu'),
         });
 
         this._gpu = gpu;
@@ -306,7 +309,12 @@ export default class MbpDgpuIndicator extends Extension {
     }
 
     disable() {
-        this._indicator?.quickSettingsItems.forEach(item => item.destroy());
+        // the Shell does not destroy a toggle's menu together with the toggle: without this, a menu with its signal
+        // handlers would stay behind in quick settings at every lock and unlock
+        this._indicator?.quickSettingsItems.forEach(item => {
+            item.menu?.destroy();
+            item.destroy();
+        });
         this._indicator?.destroy();
         this._indicator = null;
     }

@@ -10,6 +10,10 @@ every request to it times out.
 Eight seconds after each resume `mac-wifi-check` asks the firmware for something trivial; if the request times
 out it reloads the driver, and NetworkManager reconnects by itself. When the firmware answers, nothing happens.
 
+## Requirements
+
+`iw`, `brcmfmac` as a module, systemd.
+
 ## Install
 
 ```sh

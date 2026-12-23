@@ -36,9 +36,11 @@ export default class MbpAppUsage extends Extension {
         this._tracker = Shell.WindowTracker.get_default();
         this._tracker.connectObject('notify::focus-app', () => this._update(), this);
 
-        // malcontent-timerd is D-Bus activated and exits when idle: the calls must be allowed to start it
+        // malcontent-timerd is D-Bus activated and exits when idle: the calls start it (asynchronously), building the
+        // proxy must not, or the Shell would stand still until it is up at every login and unlock
         this._timer = Gio.DBusProxy.new_for_bus_sync(Gio.BusType.SYSTEM, Gio.DBusProxyFlags.DO_NOT_LOAD_PROPERTIES |
-            Gio.DBusProxyFlags.DO_NOT_CONNECT_SIGNALS, null,
+            Gio.DBusProxyFlags.DO_NOT_CONNECT_SIGNALS |
+            Gio.DBusProxyFlags.DO_NOT_AUTO_START_AT_CONSTRUCTION, null,
             'org.freedesktop.MalcontentTimer1', '/org/freedesktop/MalcontentTimer1',
             'org.freedesktop.MalcontentTimer1.Child', null);
         this._loginUser = Gio.DBusProxy.new_for_bus_sync(Gio.BusType.SYSTEM, Gio.DBusProxyFlags.NONE, null,

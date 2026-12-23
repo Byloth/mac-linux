@@ -13,8 +13,10 @@ import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 export default class MbpBrightnessSync extends Extension {
     enable() {
         const mgr = Main.brightnessManager;
-        if (!mgr || typeof mgr._sync !== 'function')
+        if (!mgr || typeof mgr._sync !== 'function') {
+            console.warn(`${this.uuid}: this Shell's brightness manager has no _sync(): nothing to do`);
             return;
+        }
         const origSync = Object.getPrototypeOf(mgr)._sync;
         this._mgr = mgr;
 
@@ -41,6 +43,8 @@ export default class MbpBrightnessSync extends Extension {
         mgr._sync({showOSD: false});
     }
 
+    // Runs on the lock screen too (session mode unlock-dialog): the light goes on changing the backlight there, and
+    // the brightness keys work there as well.
     disable() {
         if (this._mgr)
             delete this._mgr._sync;     // back to the original method (prototype)

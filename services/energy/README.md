@@ -24,11 +24,21 @@ systemctl --user daemon-reload
 systemctl --user enable --now mac-energy.service
 ```
 
-Data: `~/.local/state/mac-energy/`.
+## What is stored
+
+`~/.local/state/mac-energy/energy.db`, readable by the user only, kept 10 days: the battery level once a minute
+and, on battery, the energy and CPU time of each application per hour. It never leaves the machine. To clear it:
+
+```sh
+systemctl --user stop mac-energy.service
+rm -r ~/.local/state/mac-energy
+systemctl --user start mac-energy.service
+```
 
 ## Remove
 
 ```sh
 systemctl --user disable --now mac-energy.service
 rm ~/.local/bin/mac-energy ~/.config/systemd/user/mac-energy.service
+rm -r ~/.local/state/mac-energy        # the recorded data
 ```

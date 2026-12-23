@@ -7,6 +7,9 @@ After=graphical-session.target
 ExecStart=%h/.local/bin/mac-autobrightness
 Restart=on-failure
 RestartSec=5
+# without a light sensor it cannot start: try less and less often
+RestartSteps=6
+RestartMaxDelaySec=5min
 
 [Install]
 WantedBy=graphical-session.target

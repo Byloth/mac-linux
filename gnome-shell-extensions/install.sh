@@ -5,6 +5,7 @@
 #   ./install.sh NAME --remove   disable and remove it
 # A newly installed extension is loaded at the next login.
 set -e
+case "${2:-}" in ""|--remove) ;; *) echo "unknown option: $2"; sed -n '3,/^set -e/s/^#   */  /p' "$0"; exit 2 ;; esac
 [ "$(id -u)" != 0 ] || { echo "user level: run without sudo"; exit 1; }
 H=$(dirname "$(readlink -f "$0")"); E=${1:?name of the extension}@mac-linux
 [ -d "$H/$E" ] || { echo "no such extension: $1 (available: $(ls -d "$H"/*@mac-linux | sed 's|.*/||; s|@mac-linux||' | tr '\n' ' '))"; exit 1; }

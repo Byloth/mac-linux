@@ -5,12 +5,13 @@ Verified on: MacBookPro11,5 (the model with two GPUs).
 Keeps the firmware starting with the panel on the integrated GPU.
 
 The firmware decides which GPU drives the panel at power-on from an EFI variable, `gpu-power-prefs`. With it set
-to "integrated", Linux starts on the Intel GPU from the first frame. The original system clears the variable
-whenever it runs, so after every visit to it the next Linux boot would start on the discrete GPU (the kernel
-then moves the panel by itself, kernel patch `0012`, but later and less cleanly).
+to "integrated", Linux starts on the Intel GPU from the first frame. The variable does not last: the original system
+clears it whenever it runs, and on this machine it was also missing at 26 Linux boots out of 26, most of them after
+another Linux boot (what removes it is not known). Without it the next boot would start on the discrete GPU (the
+kernel then moves the panel by itself, kernel patch `0012`, but later and less cleanly).
 
-`mac-gpu-prefs.service` runs at boot only when the variable is missing, and writes it back; it takes effect
-from the following boot.
+`mac-gpu-prefs.service` runs at boot when the variable is missing, in practice always, and writes it back; it takes
+effect from the following boot.
 
 > [!WARNING]
 > This writes a firmware (NVRAM) variable. It is a single, well-known one, and the value is the one the

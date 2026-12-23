@@ -101,6 +101,7 @@ class KbdBacklight:
         self.sensor = Gio.DBusProxy.new_sync(self.sysbus, 0, None, "net.hadess.SensorProxy",
                                              "/net/hadess/SensorProxy", "net.hadess.SensorProxy", None)
         self.sensor.connect("g-properties-changed", self.on_sensor_props)
+        self.sensor.connect("notify::g-name-owner", self.on_sensor_owner)
         self.sensor.call_sync("ClaimLight", None, 0, -1, None)
         v = self.sensor.get_cached_property("LightLevel")
         if v is not None:
@@ -269,6 +270,11 @@ class KbdBacklight:
             return True
 
     # --- light ----------------------------------------------------------------------------------------
+    def on_sensor_owner(self, proxy, _pspec):
+        """iio-sensor-proxy was restarted (a package update): the claim made at start is gone"""
+        if proxy.get_name_owner():
+            proxy.call("ClaimLight", None, 0, -1, None, None)
+
     def on_sensor_props(self, proxy, changed, invalidated):
         if "LightLevel" in changed.keys():
             self.lux = float(changed["LightLevel"])

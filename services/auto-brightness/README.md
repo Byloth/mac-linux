@@ -58,4 +58,5 @@ Log: `journalctl --user -u mac-autobrightness -f`
 ```sh
 systemctl --user disable --now mac-autobrightness.service
 rm ~/.local/bin/mac-autobrightness ~/.config/systemd/user/mac-autobrightness.service
+gsettings reset org.gnome.settings-daemon.plugins.power ambient-enabled   # GNOME's own automatic brightness again
 ```

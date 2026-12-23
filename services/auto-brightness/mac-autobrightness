@@ -127,8 +127,11 @@ class AutoBrightness:
         self.udev = GUdev.Client.new(["backlight"])
         self.udev.connect("uevent", self.on_uevent)
         self.sensor.connect("g-properties-changed", self.on_sensor_props)
+        self.sensor.connect("notify::g-name-owner", self.on_sensor_owner)
         self.read_backlight()
         self.ref = self.value
+        if self.value is None:
+            log(f"{SYSFS} is not there: this model's panel is driven by another device, nothing will be adjusted")
         self.sensor.call_sync("ClaimLight", None, 0, -1, None)
         if self.settings:
             self.settings.connect("changed::enabled", self.on_enabled_changed)
@@ -354,6 +357,11 @@ class AutoBrightness:
         return False
 
     # --- sensor and ramps ---
+    def on_sensor_owner(self, proxy, _pspec):
+        """iio-sensor-proxy was restarted (a package update): the claim made at start is gone"""
+        if proxy.get_name_owner():
+            proxy.call("ClaimLight", None, 0, -1, None, None)
+
     def on_sensor_props(self, proxy, changed, invalidated):
         if "LightLevel" in changed.keys():
             self.on_lux(changed["LightLevel"])
