@@ -83,6 +83,11 @@ static inline void _FTHD_S2_MEM_WRITE(struct fthd_private *dev_priv, u32 val,
 static inline void _FTHD_S2_MEMCPY_TOIO(struct fthd_private *dev_priv, const void *buf,
 					u32 offset, int len)
 {
+	if (len < 0 || len > dev_priv->s2_mem_len || offset > dev_priv->s2_mem_len - len) {
+		dev_err(&dev_priv->pdev->dev,
+			"S2 MEM copy out of range at %u, %d bytes\n", offset, len);
+		return;
+	}
 	memcpy_toio(dev_priv->s2_mem + offset, buf, len);
 }
 
@@ -90,6 +95,13 @@ static inline void _FTHD_S2_MEMCPY_TOIO(struct fthd_private *dev_priv, const voi
 static inline void _FTHD_S2_MEMCPY_FROMIO(struct fthd_private *dev_priv, void *buf,
 					  u32 offset, int len)
 {
+	if (len < 0 || len > dev_priv->s2_mem_len || offset > dev_priv->s2_mem_len - len) {
+		dev_err(&dev_priv->pdev->dev,
+			"S2 MEM copy out of range at %u, %d bytes\n", offset, len);
+		if (len > 0)
+			memset(buf, 0, len);
+		return;
+	}
 	memcpy_fromio(buf, dev_priv->s2_mem + offset, len);
 }
 

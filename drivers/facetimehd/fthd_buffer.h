@@ -42,6 +42,8 @@ struct iommu_obj {
 	struct resource base;
 	int size;
 	int offset;
+	/* where the buffer starts inside its first page (USERPTR) */
+	int byte_offset;
 };
 
 struct fthd_plane {

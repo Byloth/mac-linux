@@ -1,7 +1,8 @@
 # Camera
 
 <Badge type="tip" text="fixed" /> <Badge type="warning" text="one problem open" /> Verified on: MacBookPro11,5
-· kernel 7.3.8, Fedora 45 (December 2026).
+· kernel 7.3.3, Fedora 45 (November 2026). The driver has been changed since (robustness fixes, see
+[below](#hardening)): those changes were tested in a virtual machine and have not yet been run on the camera.
 
 The FaceTime HD camera of these machines is a PCI device with its own image processor, and has no driver in
 the Linux kernel. The out-of-tree driver [`facetimehd`](https://github.com/patjak/facetimehd), by Patrik
@@ -15,7 +16,7 @@ described here.
 | [Does not build on current kernels](#smaller-fixes) | a removed kernel function | in the fork |
 | [GNOME's Camera shows one frame, then freezes](#only-the-first-frame) | frames without timestamps | in the fork |
 | [Always powered; lost at every suspend](#power) | the driver never switched it off | runtime power management, in the fork |
-| [Orange picture](#orange-picture) | the sensor's calibration file is missing | extract it from your own system |
+| [Orange picture](#orange-picture) | the sensor's calibration file is missing | extract it from Apple's software |
 | [Dark and noisy in room light](#dark-and-noisy-in-room-light) | a unit error fixed the frame rate at 30 | in the fork |
 | [Darker than macOS in ordinary indoor light](#still-darker-in-ordinary-indoor-light) | not established | **open** |
 
@@ -71,12 +72,22 @@ few seconds.
 kernel log.
 
 **Cause.** That file is the sensor's calibration data, and without it the processor has no colour
-calibration. It is not part of the firmware file. Upstream documents how to extract it from Apple's camera
-driver for Windows; it can equally be taken from the Mac's own macOS installation. With the file in
+calibration. It is not part of the firmware file. Upstream
+[documents how to extract it](https://github.com/patjak/facetimehd/wiki/Extracting-the-sensor-calibration-files) from
+Apple's camera driver for Windows. The same data is in macOS's own camera driver, which is where the author took it
+from; that procedure is not written up yet. With the file in
 `/lib/firmware/facetimehd/` the colours are neutral.
 
 A newer camera firmware than the one upstream's tool extracts exists in later macOS versions. It was tried,
 on the theory that it filters noise better: it works, and the noise is the same.
+
+## Hardening {#hardening}
+
+A review of the driver in December 2026 found that any program able to open the camera's device could crash the kernel,
+and that in two cases the camera could be made to write to memory that was not its own. One of the defects came from
+this fork's power management, the others from upstream, which has fixed some of them since. They are corrected in version
+`0.7.0.1-maclinux.11`; the driver's README lists them. They were reproduced, and the corrections verified, in a virtual
+machine with a simulated camera; the corrected version has not been run on the real one yet.
 
 ## Dark and noisy in room light
 

@@ -32,6 +32,17 @@
 #include "fthd_v4l2.h"
 #include "fthd_debugfs.h"
 
+static void fthd_pci_unmap(struct fthd_private *dev_priv)
+{
+	if (dev_priv->s2_io)
+		iounmap(dev_priv->s2_io);
+	if (dev_priv->s2_mem)
+		iounmap(dev_priv->s2_mem);
+	if (dev_priv->isp_io)
+		iounmap(dev_priv->isp_io);
+	dev_priv->s2_io = dev_priv->s2_mem = dev_priv->isp_io = NULL;
+}
+
 static int fthd_pci_reserve_mem(struct fthd_private *dev_priv)
 {
 	unsigned long start;
@@ -77,6 +88,14 @@ static int fthd_pci_reserve_mem(struct fthd_private *dev_priv)
 	dev_priv->isp_io = ioremap(start, len);
 	dev_priv->isp_io_len = len;
 
+	if (!dev_priv->s2_io || !dev_priv->s2_mem || !dev_priv->isp_io) {
+		fthd_pci_unmap(dev_priv);
+		pci_release_region(dev_priv->pdev, FTHD_PCI_S2_MEM);
+		pci_release_region(dev_priv->pdev, FTHD_PCI_ISP_IO);
+		pci_release_region(dev_priv->pdev, FTHD_PCI_S2_IO);
+		return -ENOMEM;
+	}
+
 	pr_debug("Allocated S2 regs (BAR %d). %u bytes at 0x%p\n",
 		 FTHD_PCI_S2_IO, dev_priv->s2_io_len, dev_priv->s2_io);
 
@@ -94,7 +113,7 @@ static void sharedmalloc_handler(struct fthd_private *dev_priv,
 				 u32 entry)
 {
 	u32 request_size, response_size, address;
-	struct isp_mem_obj *obj;
+	struct isp_mem_obj *obj, *tmp;
 	int ret;
 
 	request_size = FTHD_S2_MEM_READ(entry + FTHD_RINGBUF_REQUEST_SIZE);
@@ -103,14 +122,20 @@ static void sharedmalloc_handler(struct fthd_private *dev_priv,
 
 	if (address) {
 		pr_debug("Firmware wants to free memory at %08x\n", address);
-		FTHD_S2_MEMCPY_FROMIO(&obj, address - 64, sizeof(obj));
-		isp_mem_destroy(obj);
+		/* only what this handler allocated: the address comes from the camera */
+		list_for_each_entry_safe(obj, tmp, &dev_priv->shared_objs, node) {
+			if (obj->offset + 64 != address)
+				continue;
+			list_del(&obj->node);
+			isp_mem_destroy(obj);
+			break;
+		}
 
 		ret = fthd_channel_ringbuf_send(dev_priv, chan, 0, 0, 0, NULL);
 		if (ret)
 			pr_err("%s: fthd_channel_ringbuf_send: %d\n", __FUNCTION__, ret);
 	} else {
-		if (!request_size)
+		if (!request_size || request_size > dev_priv->s2_mem_len)
 			return;
 		obj = isp_mem_create(dev_priv, FTHD_MEM_SHAREDMALLOC, request_size + 64);
 		if (!obj)
@@ -119,7 +144,7 @@ static void sharedmalloc_handler(struct fthd_private *dev_priv,
 		pr_debug("Firmware allocated %d bytes at %08lx (tag %c%c%c%c)\n", request_size, obj->offset,
 			 response_size >> 24,response_size >> 16,
 			 response_size >> 8, response_size);
-		FTHD_S2_MEMCPY_TOIO(obj->offset, &obj, sizeof(obj));
+		list_add(&obj->node, &dev_priv->shared_objs);
 		ret = fthd_channel_ringbuf_send(dev_priv, chan, obj->offset + 64, 0, 0, NULL);
 		if (ret)
 			pr_err("%s: fthd_channel_ringbuf_send: %d\n", __FUNCTION__, ret);
@@ -135,6 +160,7 @@ static void terminal_handler(struct fthd_private *dev_priv,
 {
 	u32 request_size, response_size, address;
 	char buf[512];
+	static DEFINE_RATELIMIT_STATE(rs, 5 * HZ, 200);
 
 	request_size = FTHD_S2_MEM_READ(entry + FTHD_RINGBUF_REQUEST_SIZE);
 	response_size = FTHD_S2_MEM_READ(entry + FTHD_RINGBUF_RESPONSE_SIZE);
@@ -145,6 +171,9 @@ static void terminal_handler(struct fthd_private *dev_priv,
 
 	if (request_size > 512)
 		request_size = 512;
+	/* a start is about 100 lines; a camera in trouble writes thousands */
+	if (!__ratelimit(&rs))
+		return;
 	FTHD_S2_MEMCPY_FROMIO(buf, address, request_size);
 	pr_info("FWMSG: %.*s", request_size, buf);
 }
@@ -188,19 +217,19 @@ static void fthd_handle_irq(struct fthd_private *dev_priv, struct fw_channel *ch
 
 	if (chan == dev_priv->channel_io) {
 		pr_debug("IO channel ready\n");
-		wake_up_interruptible(&chan->wq);
+		wake_up(&chan->wq);
 		return;
 	}
 
 	if (chan == dev_priv->channel_buf_h2t) {
 		pr_debug("H2T channel ready\n");
-		wake_up_interruptible(&chan->wq);
+		wake_up(&chan->wq);
 		return;
 	}
 
 	if (chan == dev_priv->channel_debug) {
 		pr_debug("DEBUG channel ready\n");
-		wake_up_interruptible(&chan->wq);
+		wake_up(&chan->wq);
 		return;
 	}
 
@@ -232,17 +261,18 @@ static void fthd_irq_work(struct work_struct *work)
 	struct fw_channel *chan;
 
 	u32 pending;
-	int i = 0;
+	int i, tries;
 
 	if (!READ_ONCE(dev_priv->powered))
 		return;
 
-	while(i++ < 500) {
+	for (tries = 0; tries < 500; tries++) {
 		spin_lock_irq(&dev_priv->io_lock);
 		pending = FTHD_ISP_REG_READ(ISP_IRQ_STATUS);
 		spin_unlock_irq(&dev_priv->io_lock);
 
-		if (!(pending & 0xf0))
+		/* all ones: the camera is gone from the bus */
+		if (pending == 0xffffffff || !(pending & 0xf0))
 			break;
 
 		pci_write_config_dword(dev_priv->pdev, 0x94, 0);
@@ -253,18 +283,16 @@ static void fthd_irq_work(struct work_struct *work)
 
 		for(i = 0; i < dev_priv->num_channels; i++) {
 			chan = dev_priv->channels[i];
-
-
-			BUG_ON(chan->source > 3);
 			if (!((0x10 << chan->source) & pending))
 				continue;
 			fthd_handle_irq(dev_priv, chan);
 		}
 	}
 
-	if (i >= 500) {
+	if (tries >= 500) {
+		/* the handler stays installed (fthd_pci_remove frees it): the source is masked */
 		dev_err(&dev_priv->pdev->dev, "irq stuck, disabling\n");
-		fthd_irq_uninstall(dev_priv);
+		fthd_irq_disable(dev_priv);
 	}
 	pci_write_config_dword(dev_priv->pdev, 0x94, 0x200);
 }
@@ -324,7 +352,7 @@ static int fthd_pci_set_dma_mask(struct fthd_private *dev_priv,
 
 static void fthd_stop_firmware(struct fthd_private *dev_priv)
 {
-		fthd_isp_cmd_stop(dev_priv);
+	fthd_isp_cmd_stop(dev_priv);
 	isp_powerdown(dev_priv);
 }
 
@@ -430,7 +458,6 @@ static void fthd_dump_irq_state(struct fthd_private *dev_priv)
 		 FTHD_ISP_REG_READ(ISP_IRQ_ENABLE), dev_priv->irq_calls);
 }
 
-/* Save the configuration (camera still powered) and cut the power. */
 /* Firmware down, camera memory freed. Called with power_lock held. */
 static void fthd_fw_stop(struct fthd_private *dev_priv)
 {
@@ -550,8 +577,10 @@ static void fthd_pci_remove(struct pci_dev *pdev)
 
 	/* the PCI core has runtime-resumed (powered up) the camera before calling us */
 	dev_priv = pci_get_drvdata(pdev);
-	if (!dev_priv)
-		goto out;
+	if (!dev_priv) {
+		pci_disable_device(pdev);
+		return;
+	}
 
 	fthd_debugfs_exit(dev_priv);
 
@@ -575,21 +604,19 @@ static void fthd_pci_remove(struct pci_dev *pdev)
 
 	pci_disable_msi(pdev);
 
-	if (dev_priv->s2_io)
-		iounmap(dev_priv->s2_io);
-	if (dev_priv->s2_mem)
-		iounmap(dev_priv->s2_mem);
-	if (dev_priv->isp_io)
-		iounmap(dev_priv->isp_io);
+	fthd_pci_unmap(dev_priv);
 
 	pci_release_region(pdev, FTHD_PCI_S2_IO);
 	pci_release_region(pdev, FTHD_PCI_S2_MEM);
 	pci_release_region(pdev, FTHD_PCI_ISP_IO);
 
+	pci_disable_device(pdev);
 	/* leave it unpowered: powered across a warm reboot it was suspected of breaking Bluetooth */
 	fthd_acpi_cmpe(pdev, 0);
-out:
-	pci_disable_device(pdev);
+
+	pci_set_drvdata(pdev, NULL);
+	/* freed now, or when the last application closes the device */
+	v4l2_device_put(&dev_priv->v4l2_dev);
 }
 
 /* Shutdown/reboot: make sure the camera is powered down. */
@@ -659,6 +686,7 @@ fail_irq:
 fail_msi:
 	pci_disable_msi(pdev);
 fail_reserve:
+	fthd_pci_unmap(dev_priv);
 	pci_release_region(pdev, FTHD_PCI_S2_IO);
 	pci_release_region(pdev, FTHD_PCI_S2_MEM);
 	pci_release_region(pdev, FTHD_PCI_ISP_IO);
@@ -712,6 +740,8 @@ static int fthd_pci_probe(struct pci_dev *pdev,
 	dev_priv->ae_priority = true;
 
 	spin_lock_init(&dev_priv->io_lock);
+	spin_lock_init(&dev_priv->buf_lock);
+	INIT_LIST_HEAD(&dev_priv->shared_objs);
 	mutex_init(&dev_priv->vb2_queue_lock);
 	mutex_init(&dev_priv->power_lock);
 
@@ -763,6 +793,7 @@ fail_buffer:
 fail_pci:
 	fthd_irq_uninstall(dev_priv);
 	pci_disable_msi(pdev);
+	fthd_pci_unmap(dev_priv);
 	pci_release_region(pdev, FTHD_PCI_S2_IO);
 	pci_release_region(pdev, FTHD_PCI_S2_MEM);
 	pci_release_region(pdev, FTHD_PCI_ISP_IO);
@@ -771,7 +802,11 @@ fail_pci:
 fail_work:
 	cancel_work_sync(&dev_priv->irq_work);
 	fthd_acpi_cmpe(pdev, 0);
-	kfree(dev_priv);
+	pci_set_drvdata(pdev, NULL);
+	if (dev_priv->v4l2_dev.release)
+		v4l2_device_put(&dev_priv->v4l2_dev);
+	else
+		kfree(dev_priv);
 	return ret;
 }
 
@@ -784,7 +819,6 @@ fail_work:
 static int fthd_suspend(struct device *dev)
 {
 	struct fthd_private *dev_priv = pci_get_drvdata(to_pci_dev(dev));
-	struct h2t_buf_ctx *ctx;
 	int i;
 
 	if (!dev_priv)
@@ -792,13 +826,8 @@ static int fthd_suspend(struct device *dev)
 
 	mutex_lock(&dev_priv->power_lock);
 	if (dev_priv->streaming) {
-		for (i = 0; i < FTHD_BUFFERS; i++) {
-			ctx = dev_priv->h2t_bufs + i;
-			if (ctx->state == BUF_HW_QUEUED || ctx->state == BUF_DRV_QUEUED) {
-				vb2_buffer_done(ctx->vb, VB2_BUF_STATE_ERROR);
-				ctx->state = BUF_ALLOC;
-			}
-		}
+		for (i = 0; i < FTHD_BUFFERS; i++)
+			fthd_ctx_done(dev_priv, dev_priv->h2t_bufs + i, VB2_BUF_STATE_ERROR);
 		vb2_queue_error(&dev_priv->vb2_queue);
 		dev_priv->streaming = false;
 	}
@@ -849,4 +878,4 @@ MODULE_DEVICE_TABLE(pci, fthd_pci_id_table);
 MODULE_AUTHOR("Patrik Jakobsson <patrik.r.jakobsson@gmail.com>");
 MODULE_DESCRIPTION("FacetimeHD camera driver");
 MODULE_LICENSE("GPL");
-MODULE_VERSION("0.7.0.1-maclinux.10");
+MODULE_VERSION("0.7.0.1-maclinux.11");

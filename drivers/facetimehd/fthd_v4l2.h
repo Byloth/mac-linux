@@ -15,6 +15,7 @@
 #include <linux/wait.h>
 #include <linux/mutex.h>
 #include <media/v4l2-device.h>
+#include <media/videobuf2-core.h>
 
 struct fthd_fmt {
 	struct v4l2_pix_format fmt;
@@ -28,8 +29,10 @@ struct fthd_fmt {
 };
 
 struct fthd_private;
+struct h2t_buf_ctx;
 extern int fthd_v4l2_register(struct fthd_private *dev_priv);
 extern void fthd_v4l2_unregister(struct fthd_private *dev_priv);
+extern void fthd_ctx_done(struct fthd_private *dev_priv, struct h2t_buf_ctx *ctx, enum vb2_buffer_state state);
 extern int fthd_buffers_rebind(struct fthd_private *dev_priv);
 extern void fthd_buffers_forget(struct fthd_private *dev_priv);
 

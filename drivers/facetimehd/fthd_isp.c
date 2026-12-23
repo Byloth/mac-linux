@@ -174,8 +174,11 @@ static int isp_load_firmware(struct fthd_private *dev_priv)
 		return ret;
 
 	/* Firmware memory is preallocated at init time */
-	if (!dev_priv->firmware)
+	if (!dev_priv->firmware || fw->size > dev_priv->firmware->size) {
+		dev_err(&dev_priv->pdev->dev, "no room for the firmware (%zu bytes)\n", fw->size);
+		release_firmware(fw);
 		return -ENOMEM;
+	}
 
 	if (dev_priv->firmware->base.start != dev_priv->mem->start) {
 		dev_err(&dev_priv->pdev->dev,
@@ -183,6 +186,7 @@ static int isp_load_firmware(struct fthd_private *dev_priv)
 			dev_priv->firmware->offset);
 		isp_mem_destroy(dev_priv->firmware);
 		dev_priv->firmware = NULL;
+		release_firmware(fw);
 		return -EBUSY;
 	}
 
@@ -235,7 +239,7 @@ static int isp_fill_channel_info(struct fthd_private *dev_priv, int offset, int 
 	struct fw_channel *chan;
 	int i;
 
-	if (!num_channels)
+	if (num_channels <= 0 || num_channels > 32)
 		return -EINVAL;
 
 	dev_priv->channels = kzalloc(num_channels * sizeof(struct fw_channel *), GFP_KERNEL);
@@ -256,7 +260,13 @@ static int isp_fill_channel_info(struct fthd_private *dev_priv, int offset, int 
 		pr_debug("Channel %d: %s, type %d, source %d, size %d, offset %x\n",
 			 i, info.name, info.type, info.source, info.size, info.offset);
 
-		chan->name = kstrdup(info.name, GFP_KERNEL);
+		if (info.source > 3 || info.size > 4096 || info.offset > dev_priv->s2_mem_len ||
+		    info.size * FTHD_RINGBUF_ENTRY_SIZE > dev_priv->s2_mem_len - info.offset) {
+			dev_err(&dev_priv->pdev->dev, "channel %d: invalid description from the firmware\n", i);
+			goto out;
+		}
+
+		chan->name = kstrndup(info.name, sizeof(info.name) - 1, GFP_KERNEL);
 		if (!chan->name)
 			goto out;
 
@@ -535,6 +545,7 @@ int isp_uninit(struct fthd_private *dev_priv)
 	 * (shared malloc) used to leak at every remove. Needed now that the camera is powered
 	 * up and down at every use.
 	 */
+	INIT_LIST_HEAD(&dev_priv->shared_objs);
 	while (dev_priv->mem->child)
 		isp_mem_destroy(to_isp_mem_obj(dev_priv->mem->child));
 	dev_priv->firmware = NULL;
@@ -627,9 +638,11 @@ int fthd_isp_cmd_set_loadfile(struct fthd_private *dev_priv)
 		return 0;
 
 	/* Firmware memory is preallocated at init time */
-	BUG_ON(dev_priv->set_file);
-
-	file = isp_mem_create(dev_priv, FTHD_MEM_SET_FILE, fw->size);
+	file = dev_priv->set_file ? NULL : isp_mem_create(dev_priv, FTHD_MEM_SET_FILE, fw->size);
+	if (!file) {
+		release_firmware(fw);
+		return -ENOMEM;
+	}
 	FTHD_S2_MEMCPY_TOIO(file->offset, fw->data, fw->size);
 
 	release_firmware(fw);
@@ -1280,7 +1293,7 @@ int fthd_start_channel(struct fthd_private *dev_priv, int channel)
 	ret = fthd_isp_cmd_channel_start(dev_priv);
 	if (ret)
 		return ret;
-	mdelay(1000); /* Needed to settle AE */
+	msleep(1000); /* Needed to settle AE */
 	return 0;
 }
 

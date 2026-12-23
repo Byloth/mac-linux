@@ -55,36 +55,86 @@ static int fthd_buffer_queue_setup(
 ) {
 
 	struct fthd_private *dev_priv = vb2_get_drv_priv(vq);
-	struct v4l2_pix_format *cur_fmt = &dev_priv->fmt.fmt;
-	int i, total_size = 0;
+	unsigned int sizeimage = dev_priv->fmt.fmt.sizeimage;
+	unsigned long slots = 4096;	/* pages the camera IOMMU can map */
+	unsigned int have = 0, max;
+	int i;
 
-	if (*nplanes)
-		return sizes[0] < (cur_fmt->bytesperline * cur_fmt->height) ? -EINVAL : 0;
-
-	*nplanes = dev_priv->fmt.planes;
-
-	if (!*nplanes)
-		return -EINVAL;
-
-	/* FIXME: We assume single plane format here but not below */
-	for (i = 0; i < *nplanes; i++) {
-		sizes[i] = cur_fmt->sizeimage;
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4,8,0)
-		alloc_devs[i] = &dev_priv->pdev->dev;
-#else
-		alloc_ctxs[i] = dev_priv->alloc_ctx;
-#endif
-		total_size += sizes[i];
+	if (*nplanes) {
+		/* CREATE_BUFS: on top of the buffers already there */
+		if (*nplanes != 1 || sizes[0] < sizeimage)
+			return -EINVAL;
+		have = vb2_get_num_buffers(vq);
+		for (i = 0; i < FTHD_BUFFERS; i++)
+			if (dev_priv->h2t_bufs[i].plane[0])
+				slots -= min_t(unsigned long, slots, dev_priv->h2t_bufs[i].plane[0]->size);
+	} else {
+		*nplanes = 1;
+		sizes[0] = sizeimage;
 	}
+	alloc_devs[0] = &dev_priv->pdev->dev;
 
-	*nbuffers = (4096 * 4096) / total_size;
-	if (*nbuffers > 4)
-		*nbuffers = 4;
-	if (*nbuffers <= 1)
+	/* one page more: a USERPTR buffer may start inside a page */
+	max = have >= FTHD_BUFFERS ? 0 :
+	      min_t(unsigned long, FTHD_BUFFERS - have, slots / (PAGE_ALIGN(sizes[0]) / PAGE_SIZE + 1));
+	if (!have)
+		*nbuffers = max(*nbuffers, 2U);
+	*nbuffers = min(*nbuffers, max);
+	if (!*nbuffers || (!have && *nbuffers < 2))
 		return -ENOMEM;
 	pr_debug("using %d buffers\n", *nbuffers);
 
 	return 0;
+}
+
+/* Undo the setup of a buffer. Called with power_lock held. */
+static void fthd_ctx_release(struct fthd_private *dev_priv, struct h2t_buf_ctx *ctx)
+{
+	int i;
+
+	ctx->state = BUF_FREE;
+	ctx->vb = NULL;
+	/* the descriptor lives in the camera memory: it exists only while powered */
+	isp_mem_destroy(ctx->dma_desc_obj);
+	ctx->dma_desc_obj = NULL;
+	for (i = 0; i < ARRAY_SIZE(ctx->plane); i++) {
+		iommu_free(dev_priv, ctx->plane[i]);
+		ctx->plane[i] = NULL;
+	}
+}
+
+/*
+ * Give a buffer back to vb2, once: the frame interrupt, stream stop and system suspend can
+ * all get here for the same buffer.
+ */
+void fthd_ctx_done(struct fthd_private *dev_priv, struct h2t_buf_ctx *ctx, enum vb2_buffer_state state)
+{
+	struct vb2_buffer *vb = NULL;
+	unsigned long flags;
+
+	spin_lock_irqsave(&dev_priv->buf_lock, flags);
+	if (ctx->state == BUF_HW_QUEUED || ctx->state == BUF_DRV_QUEUED) {
+		ctx->state = BUF_ALLOC;
+		vb = ctx->vb;
+	}
+	spin_unlock_irqrestore(&dev_priv->buf_lock, flags);
+	if (!vb)
+		return;
+
+	if (state == VB2_BUF_STATE_DONE) {
+		struct vb2_v4l2_buffer *vbuf = to_vb2_v4l2_buffer(vb);
+
+		/*
+		 * The queue advertises V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC but no
+		 * timestamp, sequence or field was ever set: every frame had
+		 * timestamp 0, so GStreamer/PipeWire (GNOME Snapshot) showed
+		 * the first frame and dropped all the following ones as late.
+		 */
+		vb->timestamp = ktime_get_ns();
+		vbuf->sequence = dev_priv->sequence++;
+		vbuf->field = V4L2_FIELD_NONE;
+	}
+	vb2_buffer_done(vb, state);
 }
 
 static void fthd_buffer_cleanup(struct vb2_buffer *vb)
@@ -104,15 +154,7 @@ static void fthd_buffer_cleanup(struct vb2_buffer *vb)
 		return;
 
 	mutex_lock(&dev_priv->power_lock);
-	ctx->state = BUF_FREE;
-	ctx->vb = NULL;
-	/* the descriptor lives in the camera memory: it exists only while powered */
-	isp_mem_destroy(ctx->dma_desc_obj);
-	for(i = 0; i < dev_priv->fmt.planes; i++) {
-		iommu_free(dev_priv, ctx->plane[i]);
-		ctx->plane[i] = NULL;
-	}
-	ctx->dma_desc_obj = NULL;
+	fthd_ctx_release(dev_priv, ctx);
 	mutex_unlock(&dev_priv->power_lock);
 }
 
@@ -154,6 +196,10 @@ static int fthd_send_h2t_buffer(struct fthd_private *dev_priv, struct h2t_buf_ct
 	u32 entry;
 	int ret;
 
+	/* the descriptor exists only while the camera is powered */
+	if (!ctx->dma_desc_obj)
+		return -ENODEV;
+
 	pr_debug("sending buffer %p size %ld, ctx %p\n", ctx->vb, sizeof(ctx->dma_desc_list), ctx);
 	FTHD_S2_MEMCPY_TOIO(ctx->dma_desc_obj->offset, &ctx->dma_desc_list, sizeof(ctx->dma_desc_list));
 	ret = fthd_channel_ringbuf_send(dev_priv, dev_priv->channel_buf_h2t,
@@ -187,7 +233,11 @@ static void fthd_buffer_queue(struct vb2_buffer *vb)
 	if (ctx->state != BUF_ALLOC)
 		return;
 
-	if (!vb->vb2_queue->streaming) {
+	/*
+	 * Not vb2_queue->streaming: vb2 sets it at STREAMON even when no buffer is queued yet, and
+	 * the camera is started (and powered) only by the first QBUF after that.
+	 */
+	if (!dev_priv->streaming) {
 		ctx->state = BUF_DRV_QUEUED;
 	} else {
 		list = &ctx->dma_desc_list;
@@ -195,12 +245,10 @@ static void fthd_buffer_queue(struct vb2_buffer *vb)
 		ctx->state = BUF_HW_QUEUED;
 		wmb();
 		pr_debug("%d: field0: %d, count %d, pool %d, addr0 0x%08x, addr1 0x%08x tag 0x%08llx vb = %p\n", i, list->field0,
-			 list->desc[i].count, list->desc[i].pool, list->desc[i].addr0, list->desc[i].addr1, list->desc[i].tag, ctx->vb);
+			 list->desc[0].count, list->desc[0].pool, list->desc[0].addr0, list->desc[0].addr1, list->desc[0].tag, ctx->vb);
 
-		if (fthd_send_h2t_buffer(dev_priv, ctx)) {
-			vb2_buffer_done(vb, VB2_BUF_STATE_ERROR);
-			ctx->state = BUF_ALLOC;
-		}
+		if (fthd_send_h2t_buffer(dev_priv, ctx))
+			fthd_ctx_done(dev_priv, ctx, VB2_BUF_STATE_ERROR);
 	}
 	return;
 }
@@ -214,12 +262,18 @@ static int fthd_buffer_prepare(struct vb2_buffer *vb)
 	int i;
 
 	pr_debug("%p\n", vb);
+	/* never let the camera write a frame larger than the buffer */
+	if (vb2_plane_size(vb, 0) < dev_priv->fmt.fmt.sizeimage)
+		return -EINVAL;
+
+	/* the entry this buffer already has, or a free one */
 	for(i = 0; i < FTHD_BUFFERS; i++) {
-		if (dev_priv->h2t_bufs[i].state == BUF_FREE ||
-		    (dev_priv->h2t_bufs[i].state == BUF_ALLOC && dev_priv->h2t_bufs[i].vb == vb)) {
+		if (dev_priv->h2t_bufs[i].vb == vb) {
 			ctx = dev_priv->h2t_bufs + i;
 			break;
 		}
+		if (!ctx && dev_priv->h2t_bufs[i].state == BUF_FREE)
+			ctx = dev_priv->h2t_bufs + i;
 	}
 
 	if (!ctx)
@@ -245,6 +299,7 @@ static int fthd_buffer_prepare(struct vb2_buffer *vb)
 		  sgtable = vb2_dma_sg_plane_desc(vb, i);
 		  ctx->plane[i] = iommu_allocate_sgtable(dev_priv, sgtable);
 		  if(!ctx->plane[i]) {
+			  fthd_ctx_release(dev_priv, ctx);
 			  mutex_unlock(&dev_priv->power_lock);
 			  return -ENOMEM;
 		  }
@@ -261,12 +316,12 @@ static int fthd_buffer_prepare(struct vb2_buffer *vb)
 	dma_list->count = 1;
 	dma_list->desc[0].count = 1;
 	dma_list->desc[0].pool = 0x02;
-	dma_list->desc[0].addr0 = (ctx->plane[0]->offset << 12) | 0xc0000000;
+	dma_list->desc[0].addr0 = ((ctx->plane[0]->offset << 12) | 0xc0000000) + ctx->plane[0]->byte_offset;
 
 	if (dev_priv->fmt.planes >= 2)
-		dma_list->desc[0].addr1 = (ctx->plane[1]->offset << 12) | 0xc0000000;
+		dma_list->desc[0].addr1 = ((ctx->plane[1]->offset << 12) | 0xc0000000) + ctx->plane[1]->byte_offset;
 	if (dev_priv->fmt.planes >= 3)
-		dma_list->desc[0].addr2 = (ctx->plane[2]->offset << 12) | 0xc0000000;
+		dma_list->desc[0].addr2 = ((ctx->plane[2]->offset << 12) | 0xc0000000) + ctx->plane[2]->byte_offset;
 
 	dma_list->desc[0].tag = (u64)ctx;
 	init_waitqueue_head(&ctx->wq);
@@ -277,31 +332,25 @@ void fthd_buffer_return_handler(struct fthd_private *dev_priv, u32 offset, int s
 {
 	struct dma_descriptor_list list;
 	struct h2t_buf_ctx *ctx;
-	int i;
+	int i, j;
 
 	FTHD_S2_MEMCPY_FROMIO(&list, offset, sizeof(list));
 
-	for(i = 0; i < list.count; i++) {
-		ctx = (struct h2t_buf_ctx *)list.desc[i].tag;
+	/* the list comes from the camera: neither the count nor the tag is trusted */
+	for(i = 0; i < min_t(u32, list.count, ARRAY_SIZE(list.desc)); i++) {
+		ctx = NULL;
+		for (j = 0; j < FTHD_BUFFERS; j++)
+			if (list.desc[i].tag == (u64)(dev_priv->h2t_bufs + j))
+				ctx = dev_priv->h2t_bufs + j;
+		if (!ctx) {
+			dev_warn_ratelimited(&dev_priv->pdev->dev,
+					     "the firmware returned an unknown buffer\n");
+			continue;
+		}
 		pr_debug("%d: field0: %d, count %d, pool %d, addr0 0x%08x, addr1 0x%08x tag 0x%08llx vb = %p, ctx = %p\n", i, list.field0,
 			 list.desc[i].count, list.desc[i].pool, list.desc[i].addr0, list.desc[i].addr1, list.desc[i].tag, ctx->vb, ctx);
 
-		if (ctx->state == BUF_HW_QUEUED || ctx->state == BUF_DRV_QUEUED) {
-			struct vb2_v4l2_buffer *vbuf = to_vb2_v4l2_buffer(ctx->vb);
-
-			/*
-			 * The queue advertises V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC but no
-			 * timestamp, sequence or field was ever set: every frame had
-			 * timestamp 0, so GStreamer/PipeWire (GNOME Snapshot) showed
-			 * the first frame and dropped all the following ones as late.
-			 */
-			ctx->vb->timestamp = ktime_get_ns();
-			vbuf->sequence = dev_priv->sequence++;
-			vbuf->field = V4L2_FIELD_NONE;
-			ctx->state = BUF_ALLOC;
-			vb2_buffer_done(ctx->vb, VB2_BUF_STATE_DONE);
-		}
-
+		fthd_ctx_done(dev_priv, ctx, VB2_BUF_STATE_DONE);
 	}
 }
 
@@ -327,29 +376,22 @@ static int fthd_start_streaming(struct vb2_queue *vq, unsigned int count)
 	/* brightness, contrast...: values set while the camera was off are applied now */
 	v4l2_ctrl_handler_setup(&dev_priv->v4l2_ctrl_handler);
 
-	for(i = 0; i < FTHD_BUFFERS && count; i++, count--) {
+	for (i = 0; i < FTHD_BUFFERS; i++) {
 		ctx = dev_priv->h2t_bufs + i;
 		if (ctx->state != BUF_DRV_QUEUED)
 			continue;
 
-		if (fthd_send_h2t_buffer(dev_priv, ctx)) {
-			vb2_buffer_done(ctx->vb, VB2_BUF_STATE_ERROR);
-			ctx->state = BUF_ALLOC;
-		} else {
-			ctx->state = BUF_HW_QUEUED;
-		}
+		/* before sending: the frame may come back at once */
+		ctx->state = BUF_HW_QUEUED;
+		if (fthd_send_h2t_buffer(dev_priv, ctx))
+			fthd_ctx_done(dev_priv, ctx, VB2_BUF_STATE_ERROR);
 	}
 	return 0;
 
 fail:
 	/* vb2: on failure the queued buffers go back to the QUEUED state */
-	for (i = 0; i < FTHD_BUFFERS; i++) {
-		ctx = dev_priv->h2t_bufs + i;
-		if (ctx->state == BUF_DRV_QUEUED) {
-			vb2_buffer_done(ctx->vb, VB2_BUF_STATE_QUEUED);
-			ctx->state = BUF_ALLOC;
-		}
-	}
+	for (i = 0; i < FTHD_BUFFERS; i++)
+		fthd_ctx_done(dev_priv, dev_priv->h2t_bufs + i, VB2_BUF_STATE_QUEUED);
 	return ret;
 }
 
@@ -361,21 +403,21 @@ static void fthd_stop_streaming(struct vb2_queue *vq)
 
 	ret = dev_priv->powered ? fthd_stop_channel(dev_priv, 0) : -ENODEV;
 	dev_priv->streaming = false;
-	if (!ret) {
-		pr_debug("waiting for buffers...\n");
-		vb2_wait_for_all_buffers(vq);
-		pr_debug("done\n");
-	} else {
-	    /* Firmware doesn't respond. */
-	    for(i = 0; i < FTHD_BUFFERS;i++) {
-		    ctx = dev_priv->h2t_bufs + i;
-		    if (ctx->state == BUF_DRV_QUEUED || ctx->state == BUF_HW_QUEUED) {
-			    vb2_buffer_done(ctx->vb, VB2_BUF_STATE_DONE);
-			    ctx->vb = NULL;
-			    ctx->state = BUF_ALLOC;
-		}
-	    }
+
+	/* buffers never sent to the firmware will not come back from it */
+	for (i = 0; i < FTHD_BUFFERS; i++) {
+		ctx = dev_priv->h2t_bufs + i;
+		if (ctx->state == BUF_DRV_QUEUED)
+			fthd_ctx_done(dev_priv, ctx, VB2_BUF_STATE_ERROR);
 	}
+	/* the others do, but do not wait for ever if the firmware does not answer */
+	if (!ret && !wait_event_timeout(vq->done_wq, !atomic_read(&vq->owned_by_drv_count),
+					msecs_to_jiffies(2000)))
+		dev_err(&dev_priv->pdev->dev, "the firmware did not return all the buffers\n");
+	/* the entries stay valid: buf_cleanup unmaps the buffer from the camera */
+	for (i = 0; i < FTHD_BUFFERS; i++)
+		fthd_ctx_done(dev_priv, dev_priv->h2t_bufs + i, VB2_BUF_STATE_ERROR);
+
 	/* like macOS: the camera is powered down when nobody streams (runtime PM autosuspend) */
 	fthd_stream_put(dev_priv);
 }
@@ -505,7 +547,7 @@ static int fthd_v4l2_adjust_format(struct fthd_private *dev_priv,
 	pix->quantization = V4L2_QUANTIZATION_LIM_RANGE;
 	pix->xfer_func = V4L2_XFER_FUNC_709;
 	pix->field = V4L2_FIELD_NONE;
-	pix->width = ALIGN(pix->width, 7);
+	pix->width = ALIGN(pix->width, 8);
 
 	switch (pix->pixelformat) {
 /*
@@ -559,7 +601,9 @@ static int fthd_v4l2_ioctl_s_fmt_vid_cap(struct file *filp, void *priv,
 	if (fmt->type != V4L2_BUF_TYPE_VIDEO_CAPTURE)
 		return -EINVAL;
 
-	/* FIXME: Check if hardware is busy */
+	/* the buffers were allocated for the current format */
+	if (vb2_is_busy(&dev_priv->vb2_queue))
+		return -EBUSY;
 
 	ret = fthd_v4l2_adjust_format(dev_priv, &fmt->fmt.pix);
 	if (ret)
@@ -758,6 +802,15 @@ static const struct v4l2_ctrl_ops fthd_ctrl_ops = {
 	.s_ctrl = fthd_s_ctrl,
 };
 
+/* Last reference gone: driver unbound and every file descriptor closed. */
+static void fthd_v4l2_release(struct v4l2_device *v4l2_dev)
+{
+	struct fthd_private *dev_priv = container_of(v4l2_dev, struct fthd_private, v4l2_dev);
+
+	v4l2_ctrl_handler_free(&dev_priv->v4l2_ctrl_handler);
+	kfree(dev_priv);
+}
+
 int fthd_v4l2_register(struct fthd_private *dev_priv)
 {
 	struct v4l2_device *v4l2_dev = &dev_priv->v4l2_dev;
@@ -794,8 +847,10 @@ int fthd_v4l2_register(struct fthd_private *dev_priv)
 	q->lock = &dev_priv->vb2_queue_lock;
 
 	ret = vb2_queue_init(q);
-	if (ret)
+	if (ret) {
+		video_device_release(vdev);
 		goto fail;
+	}
 
 	v4l2_ctrl_handler_init(&dev_priv->v4l2_ctrl_handler, 4);
 	v4l2_ctrl_new_std(&dev_priv->v4l2_ctrl_handler, &fthd_ctrl_ops,
@@ -814,8 +869,8 @@ int fthd_v4l2_register(struct fthd_private *dev_priv)
 
 	if (dev_priv->v4l2_ctrl_handler.error) {
 		pr_err("failed to setup control handlers\n");
-		v4l2_ctrl_handler_free(&dev_priv->v4l2_ctrl_handler);
-		goto fail;
+		ret = dev_priv->v4l2_ctrl_handler.error;
+		goto fail_ctrl;
 	}
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4,8,0)
 	dev_priv->alloc_ctx = vb2_dma_sg_init_ctx(&dev_priv->pdev->dev);
@@ -826,6 +881,8 @@ int fthd_v4l2_register(struct fthd_private *dev_priv)
 	vdev->fops = &fthd_vdev_fops;
 	vdev->ioctl_ops = &fthd_ioctl_ops;
 	vdev->queue = q;
+	/* the same lock as the queue: S_FMT must not race with REQBUFS */
+	vdev->lock = &dev_priv->vb2_queue_lock;
 	vdev->release = video_device_release;
 	vdev->ctrl_handler = &dev_priv->v4l2_ctrl_handler;
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5,4,0)
@@ -833,34 +890,37 @@ int fthd_v4l2_register(struct fthd_private *dev_priv)
 			    V4L2_CAP_STREAMING;
 #endif
 	video_set_drvdata(vdev, dev_priv);
-	ret = video_register_device(vdev, VFL_TYPE_VIDEO, -1);
-	if (ret) {
-		video_device_release(vdev);
-		goto fail_vdev;
-	}
-	dev_priv->fmt.fmt.sizeimage = 1280 * 720 * 2;
+
+	/* complete before the device appears: udev and PipeWire open it at once */
 	dev_priv->fmt.fmt.pixelformat = V4L2_PIX_FMT_YUYV;
 	dev_priv->fmt.fmt.width = 1280;
 	dev_priv->fmt.fmt.height = 720;
 	dev_priv->fmt.planes = 1;
-
 	fthd_v4l2_adjust_format(dev_priv, &dev_priv->fmt.fmt);
 
+	ret = video_register_device(vdev, VFL_TYPE_VIDEO, -1);
+	if (ret)
+		goto fail_ctrl;
+
+	/* from here on dev_priv lives until the last file descriptor is closed */
+	v4l2_dev->release = fthd_v4l2_release;
 	return 0;
-fail_vdev:
+
+fail_ctrl:
 	v4l2_ctrl_handler_free(&dev_priv->v4l2_ctrl_handler);
+	video_device_release(vdev);
 fail:
 	v4l2_device_unregister(&dev_priv->v4l2_dev);
 	return ret;
 }
 
+/*
+ * The stream, if any, is stopped and its buffers freed here. An application may still hold the
+ * device open: the caller drops its reference with v4l2_device_put() when it has finished with
+ * dev_priv.
+ */
 void fthd_v4l2_unregister(struct fthd_private *dev_priv)
 {
-
-	v4l2_ctrl_handler_free(&dev_priv->v4l2_ctrl_handler);
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4,8,0)
-	vb2_dma_sg_cleanup_ctx(dev_priv->alloc_ctx);
-#endif
-	video_unregister_device(dev_priv->videodev);
+	vb2_video_unregister_device(dev_priv->videodev);
 	v4l2_device_unregister(&dev_priv->v4l2_dev);
 }

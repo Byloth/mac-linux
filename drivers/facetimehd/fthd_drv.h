@@ -83,6 +83,8 @@ struct fthd_private {
 	struct resource *mem;
 	/* Resource for managing IO mmu slots */
 	struct resource *iommu;
+	/* what the firmware allocated in the camera memory (SHAREDMALLOC channel) */
+	struct list_head shared_objs;
 	/* ISP memory objects */
 	struct isp_mem_obj *firmware;
 	struct isp_mem_obj *set_file;
@@ -114,6 +116,8 @@ struct fthd_private {
 	struct vb2_alloc_ctx *alloc_ctx;
 #endif
 	struct h2t_buf_ctx h2t_bufs[FTHD_BUFFERS];
+	/* protects h2t_bufs[].state when a buffer goes back to vb2 */
+	spinlock_t buf_lock;
 
 	struct v4l2_ctrl_handler v4l2_ctrl_handler;
 	int frametime;
