@@ -1,0 +1,40 @@
+# Static checks of the scripts and data files. Nothing is installed, published or run on a Mac.
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Shell scripts
+        run: |
+          mapfile -t f < <(git grep -lE '^#!.*(bash|/sh)' -- ':!docs')
+          for s in "${f[@]}"; do bash -n "$s"; done
+          # excluded: style remarks reviewed on 2026-12-23
+          shellcheck -S warning -e SC1010,SC2010,SC2034,SC2045,SC2155,SC2336 "${f[@]}"
+      - name: Python programs
+        run: |
+          mapfile -t f < <(git grep -lE '^#!.*python' -- ':!docs')
+          python3 -I -c 'import ast, sys; [ast.parse(open(p).read(), p) for p in sys.argv[1:]]' "${f[@]}"
+          pipx run --spec ruff==0.17.8 ruff check --isolated --select E9,F "${f[@]}"
+      - name: JSON and XML files
+        run: |
+          git ls-files '*.json' | while read -r f; do python3 -m json.tool "$f" > /dev/null || { echo "$f"; exit 1; }; done
+          git ls-files '*.xml' | while read -r f; do python3 -c 'import sys, xml.dom.minidom as m; m.parse(sys.argv[1])' "$f"; done
+      - name: Installers refuse unknown options
+        run: |
+          for s in services/*/install.sh settings/install.sh drivers/facetimehd/install.sh; do
+            r=0; "$s" --no-such-option > /dev/null || r=$?
+            [ "$r" = 2 ] || { echo "$s: exit $r instead of 2"; exit 1; }
+          done

@@ -16,9 +16,11 @@
 #   sudo ./hibernate-setup.sh mode M      M = shutdown (plain power-off after the image is written), platform (the
 #                                         firmware's S4), default (systemd's choice): /etc/systemd/sleep.conf.d
 #   sudo ./hibernate-setup.sh boot-undo   put the saved initramfs back, remove the dracut file and the fstab line
+#   sudo ./hibernate-setup.sh boot-diff   what differs between the saved initramfs and the new one (read-only)
 #        ./hibernate-setup.sh status      swap devices, where the image would go, what logind answers
 F=/swapfile; SIZE=16G
 offset() { filefrag -v "$F" 2>/dev/null | awk '$1=="0:" {gsub(/\./,"",$4); print $4; exit}'; }
+restore() { cp -a "$B" "$I.tmp" && mv "$I.tmp" "$I"; }    # the saved initramfs back, never half-written
 status() {
   swapon --show=NAME,TYPE,SIZE,USED,PRIO
   [ -e $F ] && echo "swap file: $(ls -lh $F | awk '{print $5}')  device $(findmnt -no SOURCE,UUID / | tr '\n' ' ') first block (resume_offset): $( [ "$(id -u)" = 0 ] && offset || echo '(root only)')"
@@ -48,16 +50,20 @@ boot)
   [ -n "$OTHER" ] || { echo "no other kernel to fall back on: not changing anything"; exit 1; }
   swapon --show | grep -q "^$F " || { echo "$F is not on: run '$0 swapfile' first"; exit 1; }
   set -e
-  [ -e "$B" ] || cp -a "$I" "$B"; echo "saved: $B"
+  # under a temporary name first: a copy cut short (/boot full, interrupted) must never pass for the backup
+  if [ ! -e "$B" ]; then cp -a "$I" "$B.tmp" || { rm -f "$B.tmp"; echo "cannot save the initramfs: not changing anything"; exit 1; }; mv "$B.tmp" "$B"; fi
+  echo "saved: $B"
   printf '# hibernation: systemd-hibernate-resume in the initramfs (mac-linux, scripts/hibernate-setup.sh)\nadd_dracutmodules+=" resume "\n' > $D
-  dracut --force "$I" "$K"
+  # dracut replaces the image only once the new one is complete; without this the dracut file would stay behind, and
+  # services/standby takes it as the sign that the initramfs can resume
+  dracut --force "$I" "$K" || { echo "dracut failed: the initramfs was not changed"; rm -fv "$D"; exit 1; }
   N=$(lsinitrd "$I" | grep -c "systemd-hibernate-resume" || true)
   echo "new initramfs: $(ls -l "$I" | awk '{print $5}') bytes (was $(ls -l "$B" | awk '{print $5}')), hibernate-resume files in it: $N"
-  [ "$N" -gt 0 ] || { echo "the resume support is NOT in the new initramfs: restoring the old one"; cp -a "$B" "$I"; rm -f $D; exit 1; }
+  [ "$N" -gt 0 ] || { echo "the resume support is NOT in the new initramfs: restoring the old one"; restore; rm -f $D; exit 1; }
   # the swap file at every boot, below the zram swap; nofail: a problem with it can never stop the boot
-  if command -v semanage >/dev/null; then semanage fcontext -a -t swapfile_t "$F" 2>/dev/null || semanage fcontext -m -t swapfile_t "$F"; restorecon -v "$F"
-  else chcon -t swapfile_t "$F"; fi
-  grep -q "^$F " /etc/fstab || { cp -a /etc/fstab /etc/fstab.pre-hibernate; echo "$F none swap defaults,pri=0,nofail 0 0" >> /etc/fstab; }
+  { if command -v semanage >/dev/null; then semanage fcontext -a -t swapfile_t "$F" 2>/dev/null || semanage fcontext -m -t swapfile_t "$F"; restorecon -v "$F"
+    else chcon -t swapfile_t "$F"; fi; } || echo "NOTE: the SELinux label swapfile_t could not be set on $F (harmless where SELinux is not in use)"
+  grep -q "^$F " /etc/fstab || { cp -a /etc/fstab /etc/fstab.pre-hibernate; [ -z "$(tail -c1 /etc/fstab)" ] || echo >> /etc/fstab; echo "$F none swap defaults,pri=0,nofail 0 0" >> /etc/fstab; }
   systemctl daemon-reload
   echo "fstab: $(grep "^$F " /etc/fstab)    label: $(ls -Z $F | cut -d' ' -f1)"
   echo "done. Nothing changes until the next boot; undo with: sudo $0 boot-undo" ;;
@@ -75,16 +81,17 @@ boot-diff)   # what differs between the saved initramfs and the new one (file li
   [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
   K=$(uname -r); I=/boot/initramfs-$K.img; B=$I.pre-hibernate
   l() { lsinitrd "$1" | awk '$1 ~ /^[-dl]/ {print $NF}' | sort -u; }
-  l "$B" > /tmp/hib-old.lst; l "$I" > /tmp/hib-new.lst
-  echo "files: old $(wc -l < /tmp/hib-old.lst), new $(wc -l < /tmp/hib-new.lst)"
-  echo "--- only in the OLD one: $(comm -23 /tmp/hib-old.lst /tmp/hib-new.lst | wc -l)"; comm -23 /tmp/hib-old.lst /tmp/hib-new.lst | head -40
-  echo "--- only in the NEW one: $(comm -13 /tmp/hib-old.lst /tmp/hib-new.lst | wc -l)"; comm -13 /tmp/hib-old.lst /tmp/hib-new.lst | head -40
-  echo "--- kernel modules: old $(grep -c '\.ko' /tmp/hib-old.lst), new $(grep -c '\.ko' /tmp/hib-new.lst)"
-  rm -f /tmp/hib-old.lst /tmp/hib-new.lst ;;
+  T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; l "$B" > "$T/old"; l "$I" > "$T/new"
+  echo "files: old $(wc -l < "$T/old"), new $(wc -l < "$T/new")"
+  echo "--- only in the OLD one: $(comm -23 "$T/old" "$T/new" | wc -l)"; comm -23 "$T/old" "$T/new" | head -40
+  echo "--- only in the NEW one: $(comm -13 "$T/old" "$T/new" | wc -l)"; comm -13 "$T/old" "$T/new" | head -40
+  echo "--- kernel modules: old $(grep -c '\.ko' "$T/old"), new $(grep -c '\.ko' "$T/new")" ;;
 boot-undo)
   [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
   K=$(uname -r); I=/boot/initramfs-$K.img; B=$I.pre-hibernate
-  [ -e "$B" ] && cp -av "$B" "$I"
+  if [ -e "$B" ]; then restore && echo "restored: $I (the copy $B can be deleted)"
+  else echo "no saved initramfs for the running kernel $K: its initramfs is left as it is"; fi
+  for b in /boot/initramfs-*.pre-hibernate; do [ ! -e "$b" ] || [ "$b" = "$B" ] || echo "also there, of another kernel (delete it if that kernel is gone): $b"; done
   rm -fv /etc/dracut.conf.d/90-mac-hibernate.conf; sed -i "\|^$F |d" /etc/fstab; systemctl daemon-reload; status ;;
 *) sed -n 2,20p "$0"; exit 1 ;;
 esac
