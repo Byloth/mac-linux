@@ -1,7 +1,9 @@
 # Internal microphone
 
-<Badge type="tip" text="fixed" /> Verified on: MacBookPro11,5 · kernel 7.3.8 with patch `0033`, PipeWire on
-Fedora 45 (December 2026).
+<Badge type="tip" text="fixed" /> Verified on: MacBookPro11,5 · kernel 7.3.8 with the driver of patch `0033`
+loaded as a module, PipeWire on Fedora 45 (December 2026).
+The programs were revised on 23 December 2026 (robustness, idle CPU use); that revision was tested
+against a private PipeWire without hardware and has not yet been listened to on the machine.
 
 The internal microphone is a pair of digital capsules on the audio codec. On Linux applications get their raw
 signal.

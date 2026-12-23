@@ -5,6 +5,7 @@
 #   ./install.sh            install or update, enable, start, make it the default input (user level, no sudo)
 #   ./install.sh --remove   stop and remove (the raw microphone becomes the default input again)
 set -e
+case "${1:-}" in ""|--remove) ;; *) echo "unknown option: $1"; sed -n '3,/^set -e/s/^#   */  /p' "$0"; exit 2 ;; esac
 [ "$(id -u)" != 0 ] || { echo "user level: run without sudo"; exit 1; }
 H=$(dirname "$(readlink -f "$0")"); U=~/.config/systemd/user
 RAW=alsa_input.pci-0000_00_1b.0.capture.0.0

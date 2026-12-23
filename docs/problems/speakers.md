@@ -1,7 +1,9 @@
 # Speakers and headphones
 
 <Badge type="tip" text="fixed" /> <Badge type="warning" text="tuned to one model" /> Verified on:
-MacBookPro11,5 · kernel 7.3.8 with patch `0033`, PipeWire on Fedora 45 (December 2026).
+MacBookPro11,5 · kernel 7.3.8 with the driver of patch `0033` loaded as a module, PipeWire on Fedora 45 (December 2026).
+The programs were revised on 23 December 2026 (robustness, idle CPU use); that revision was tested
+against a private PipeWire without hardware and has not yet been listened to on the machine.
 
 **Symptom.** The built-in speakers sound thin and harsh, with no bass to speak of.
 
@@ -61,7 +63,7 @@ structure, one four-channel stream feeding both devices on a common clock, follo
 ```
 music preset (optional) → common equaliser → loudness compressor → dynamic high shelf
     ├─ tweeters: high-pass ≈ 3 kHz → equaliser → soft limiter → device 0
-    └─ woofers:  low-pass ≈ 3 kHz → soft limiter → 2-sample delay → device 2
+    └─ woofers:  low-pass ≈ 3 kHz → 2-sample delay → soft limiter → device 2
 ```
 
 - **Equalisation.** The filters and their parameters are the ones macOS uses on this machine. By themselves
@@ -182,5 +184,5 @@ output) get no equaliser at all.
 ## Check it
 
 ```sh
-tests/mac-selftest.sh --only snd            # add --audio for a played-and-recorded test of the routes
+tests/mac-selftest.sh --only snd
 ```

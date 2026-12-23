@@ -1,4 +1,5 @@
 #!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-2.0-or-later
 """MacBookPro11,5: remember, for each
 external display (identified by its EDID), whether the sound was sent to the display or kept on the computer, and
 bring that choice back when the display is connected again. When the display goes away the sound returns to the
@@ -78,7 +79,8 @@ class Memory:
         self.settle_until = 0
         self.base = None                    # a default the system chose by itself: not to be stored as a choice
         self.pending = 0
-        self.sub = subprocess.Popen(("pactl", "subscribe"), env=ENV, stdout=subprocess.PIPE, text=True, bufsize=1)
+        self.sub = subprocess.Popen(("pactl", "subscribe"), env=ENV, stdout=subprocess.PIPE)
+        self.partial = b""
         GLib.io_add_watch(self.sub.stdout, GLib.IO_IN | GLib.IO_HUP, self.on_event)
         self.evaluate()
 
@@ -88,12 +90,15 @@ class Memory:
             json.dump(self.saved, f, indent=1)
         os.replace(STATE + ".tmp", STATE)
 
-    def on_event(self, source, cond):
-        line = source.readline()
-        if not line:
+    def on_event(self, source, _cond):
+        # everything that has arrived: readline() would leave the rest of a burst in Python's buffer, where the
+        # watch does not see it, until the next event
+        data = os.read(source.fileno(), 65536)
+        if not data:
             log("pactl subscribe ended")
             sys.exit(1)
-        if (" on sink #" in line or " on server" in line or " on card #" in line) and not self.pending:
+        *lines, self.partial = (self.partial + data).split(b"\n")
+        if not self.pending and any(k in line for line in lines for k in (b" on sink #", b" on server", b" on card #")):
             self.pending = GLib.timeout_add(DEBOUNCE_MS, self.evaluate)
         return True
 

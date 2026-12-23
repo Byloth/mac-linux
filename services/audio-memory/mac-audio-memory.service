@@ -8,6 +8,13 @@ PartOf=pipewire.service
 ExecStart=%h/.local/bin/mac-audio-memory
 Restart=always
 RestartSec=3
+# the restrictions PipeWire's own units have
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+NoNewPrivileges=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
 
 [Install]
 WantedBy=pipewire.service

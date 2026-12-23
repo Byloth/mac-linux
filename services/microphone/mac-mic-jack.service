@@ -7,6 +7,13 @@ PartOf=mac-mic.service
 ExecStart=%h/.local/bin/mac-mic-jack
 Restart=on-failure
 RestartSec=2
+# the restrictions PipeWire's own units have
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+NoNewPrivileges=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
 
 [Install]
 WantedBy=mac-mic.service

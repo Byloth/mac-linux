@@ -1,12 +1,20 @@
-#!/usr/bin/python3
-"""MacBook microphone chain: follow the headset microphone (the documentation (https://byloth.github.io/mac-linux/), "Headset microphone").
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""MacBook microphone chain: follow the headset microphone (the documentation (https://byloth.github.io/mac-linux/), "Headset").
 
 The codec driver switches the capture to the headset microphone when a headset is plugged in (kernel patch 0031,
 "Mic Jack"). The chain of mac-mic.service starts with Apple's calibration equaliser for the INTERNAL capsules: its
 five cuts are wrong for any other microphone. This watcher sets them to 0 dB while "Mic Jack" is on and puts them
 back when it goes off (the high-pass, the low-pass and the noise reduction stay). User level, no sudo.
 """
-import json, subprocess, sys, time
+import os
+import re
+import select
+import subprocess
+import sys
+import time
+
+os.environ["LC_ALL"] = "C"      # the output of amixer and pw-cli is parsed: untranslated
 
 CARD = "PCH"
 NODE = "mac_mic.eq_in"
@@ -26,12 +34,13 @@ def headset_mic():
 
 
 def node_id():
-    try:
-        for o in json.loads(run("pw-dump").stdout or "[]"):
-            if o.get("info", {}).get("props", {}).get("node.name") == NODE:
-                return str(o["id"])
-    except ValueError:
-        pass
+    nid = None
+    for line in run("pw-cli", "ls", "Node").stdout.splitlines():
+        m = re.match(r"\s*id (\d+),", line)
+        if m:
+            nid = m.group(1)
+        elif f'node.name = "{NODE}"' in line:
+            return nid
     return None
 
 
@@ -54,13 +63,12 @@ def apply(headset):
 def main():
     state = None
     ev = subprocess.Popen(["stdbuf", "-oL", "amixer", "-c", CARD, "events"], stdout=subprocess.PIPE, text=True)
-    import select
     while True:
         hs = headset_mic()
         if hs != state and apply(hs):
             state = hs
         # a jack event, or once in a while (the chain may have been restarted: its node is new, its cuts are on)
-        r, _, _ = select.select([ev.stdout], [], [], 2.0 if state is None else 15.0)
+        r, _, _ = select.select([ev.stdout], [], [], 2.0 if state is None else 60.0)
         if r:
             line = ev.stdout.readline()
             if not line:

@@ -10,6 +10,7 @@
 #   the same with --remove     removes that part
 #   MODEL=macbookpro11-5 ./install.sh   which model's equalisation to install (default: this machine's, from DMI)
 set -e
+case "${1:-}" in ""|--remove) ;; *) echo "unknown option: $1"; sed -n '3,/^set -e/s/^#   */  /p' "$0"; exit 2 ;; esac
 H=$(dirname "$(readlink -f "$0")")
 if [ "$(id -u)" = 0 ]; then
   F=/etc/modprobe.d/mac-cs4208-split.conf
@@ -22,7 +23,10 @@ U=~/.config/systemd/user; D=~/.local/share/mac-speakers
 if [ "${1:-}" = --remove ]; then
   systemctl --user disable --now mac-speakers.service 2>/dev/null || true
   rm -fv ~/.local/bin/mac-speakers $U/mac-speakers.service ~/.config/wireplumber/wireplumber.conf.d/51-mac-speakers.conf
-  rm -rfv $D; systemctl --user daemon-reload; systemctl --user restart wireplumber.service; exit 0
+  rm -rfv $D; systemctl --user daemon-reload; systemctl --user restart wireplumber.service
+  [ ! -e /etc/modprobe.d/mac-cs4208-split.conf ] || echo "the module option is still set: without the service only the" \
+    "tweeters play. Remove it with: sudo $0 --remove   (effective from the next boot)"
+  exit 0
 fi
 M=${MODEL:-$(tr 'A-Z,' 'a-z-' < /sys/class/dmi/id/product_name)}
 EQ=$H/../../models/$M/speakers-eq.json
@@ -45,6 +49,11 @@ systemctl --user enable mac-speakers.service
 systemctl --user stop mac-speakers.service 2>/dev/null || true
 systemctl --user restart wireplumber.service      # loads the rule that hides the raw outputs
 sleep 2; systemctl --user restart mac-speakers.service
-sleep 4; pactl set-sink-volume @DEFAULT_SINK@ 20% 2>/dev/null || true
+# by its name and as soon as it is there: a new output starts at 100 % whatever the old one was at, and it is not
+# necessarily the default one
+low=0; for _ in $(seq 100); do pactl set-sink-volume mac_speakers 20% 2>/dev/null && { low=1; break; }; sleep 0.1; done
+# again for three seconds: WirePlumber still gives the new output its own volume after it has appeared
+for _ in 1 2 3 4 5 6; do sleep 0.5; pactl set-sink-volume mac_speakers 20% 2>/dev/null || true; done
 systemctl --user --no-pager status mac-speakers.service | grep -m1 "Active:"
-echo "volume at 20 %: check the sound, then raise it"
+if [ $low = 1 ]; then echo "volume at 20 %: check the sound, then raise it"
+else echo "WARNING: the output mac_speakers did not appear within 10 s; when it does, its volume may be 100 %"; fi

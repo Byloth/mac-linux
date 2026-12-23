@@ -6,6 +6,7 @@
 #   ./install.sh                 user part: the device's name (WirePlumber)
 #   the same with --remove       removes that part
 set -e
+case "${1:-}" in ""|--remove) ;; *) echo "unknown option: $1"; sed -n '3,/^set -e/s/^#   */  /p' "$0"; exit 2 ;; esac
 H=$(dirname "$(readlink -f "$0")")
 if [ "$(id -u)" = 0 ]; then
   X=/usr/local/sbin/mac-dgpu-hdmi-audio.sh; R=/etc/udev/rules.d/91-mac-dgpu-hdmi-audio.rules; A=0000:01:00.1

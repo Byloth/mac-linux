@@ -51,12 +51,12 @@ import threading
 import time
 
 os.environ["LC_ALL"] = "C"      # the output of pactl/amixer is parsed: untranslated
-DATA = os.environ.get("MBP_SPEAKERS_DATA", "/usr/local/share/mac-speakers")
+DATA = os.environ.get("MAC_SPEAKERS_DATA", "/usr/local/share/mac-speakers")
 if not os.path.isdir(DATA):
     DATA = os.path.expanduser("~/.local/share/mac-speakers")
 CONF_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "mac-speakers")
 SETTINGS = os.path.join(CONF_DIR, "settings.json")
-RUNTIME = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+RUNTIME = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"     # never a directory others can write to
 GEN_CONF = os.path.join(RUNTIME, "mac-speakers.conf")
 CARD = "PCH"
 TWEETERS = "alsa_output.pci-0000_00_1b.0.playback.0.0"     # hw:PCH,0: tweeters + headphone jack (hidden, see 51-mac-speakers.conf)
@@ -201,17 +201,15 @@ def preset_nodes(nodes, ch, s, preset, freqs):
 def soft_clip(nodes, links, src, tag):
     """The soft limiter of each output (woofers, tweeters) with this machine's settings: below +6 dBFS a fixed soft clipper
     y = x - x*|x|/4 (0 dBFS at x = 2); above it Apple adds gain reduction, here the input is clamped at +/-2.
-    |x| is sqrt(x*x): the builtins have no abs. Returns the output port."""
+    Returns the output port."""
     n = f"lim{tag}"
     nodes.append(f'{{ type = builtin name = {n}c label = clamp control = {{ "Min" = -2.0 "Max" = 2.0 }} }}')
-    nodes.append(f'{{ type = builtin name = {n}sq label = mult }}')
-    nodes.append(f'{{ type = builtin name = {n}ab label = sqrt }}')
+    nodes.append(f'{{ type = builtin name = {n}ab label = abs }}')
     nodes.append(f'{{ type = builtin name = {n}xa label = mult }}')
     nodes.append(f'{{ type = builtin name = {n}o label = mixer control = {{ "Gain 1" = 1.0 "Gain 2" = -0.25 }} }}')
     links.extend([
         f'{{ output = "{src}" input = "{n}c:In" }}',
-        f'{{ output = "{n}c:Out" input = "{n}sq:In 1" }}', f'{{ output = "{n}c:Out" input = "{n}sq:In 2" }}',
-        f'{{ output = "{n}sq:Out" input = "{n}ab:In" }}',
+        f'{{ output = "{n}c:Out" input = "{n}ab:In" }}',
         f'{{ output = "{n}c:Out" input = "{n}xa:In 1" }}', f'{{ output = "{n}ab:Out" input = "{n}xa:In 2" }}',
         f'{{ output = "{n}c:Out" input = "{n}o:In 1" }}', f'{{ output = "{n}xa:Out" input = "{n}o:In 2" }}',
     ])
@@ -291,7 +289,10 @@ def gen_conf(s, mode):
     freqs = p["band_frequencies_hz"]
     nodes, links, outs, splits, taps = [], [], {}, {}, {}
     for ch in ("L", "R"):
-        nodes.append(f'{{ type = builtin name = in{ch} label = copy }}')
+        # A NaN from an application would come out of the soft limiter as a constant -1.0 (its clamp turns NaN into
+        # its minimum) on all speakers for some 40 ms, or for as long as the NaNs last. Stopped here it is one click.
+        # +/-8 (+18 dBFS) is above anything a real stream or a sum of streams reaches.
+        nodes.append(f'{{ type = builtin name = in{ch} label = clamp control = {{ "Min" = -8.0 "Max" = 8.0 }} }}')
         names = preset_nodes(nodes, ch, s, preset, freqs)
         if mode == "plain":
             outs["pl" + ch] = chain(nodes, links, f"in{ch}:Out", names)
@@ -467,12 +468,17 @@ def split_on():
         return False
 
 
+_jack = {"on": False}
+
+
 def headphones():
     """the headphone jack, read from ALSA (the analog sink is hidden from the pulse API)"""
     # jack controls live on the CARD interface: without "iface=CARD" amixer (alsa-utils 1.2.16) does not find the
     # element, the answer was always "no headphones", and the headphones got the tweeters' band only
-    out = run("amixer", "-c", CARD, "cget", "iface=CARD,name=Headphone Jack").stdout
-    return ": values=on" in out
+    m = re.search(r": values=(on|off)", run("amixer", "-c", CARD, "cget", "iface=CARD,name=Headphone Jack").stdout)
+    if m:                       # no answer (amixer failed): as last seen, not "unplugged"
+        _jack["on"] = m.group(1) == "on"
+    return _jack["on"]
 
 
 def alsa_mixer():
@@ -489,16 +495,18 @@ def alsa_mixer():
 _codec = {"value": None, "lock": threading.Lock()}
 
 
-def codec_volume(force=False):
+def codec_volume(force=False, percent=None):
     """GNOME's volume as macOS applies it (measured there): in the codec, after the DSP, with
     value = round(127 * sqrt(v)) on the 0..127 = -63.5..0 dB DAC scale (v = slider position 0..1, the PulseAudio
-    percentage), muted at 0 or when the sink is muted. The chain's input is left at 1.0 (capture.volumes)."""
-    vol = run("pactl", "get-sink-volume", SINK).stdout
+    percentage), muted at 0 or when the sink is muted. The chain's input is left at 1.0 (capture.volumes).
+    percent: a volume just set, not to be read back."""
     mute = run("pactl", "get-sink-mute", SINK).stdout
-    m = re.search(r"(\d+)%", vol)
-    if not m:
-        return
-    v = min(1.0, int(m.group(1)) / 100)
+    if percent is None:
+        m = re.search(r"(\d+)%", run("pactl", "get-sink-volume", SINK).stdout)
+        if not m:
+            return
+        percent = int(m.group(1))
+    v = min(1.0, percent / 100)
     value = 0 if v <= 0 or "yes" in mute else round(127 * math.sqrt(v))
     with _codec["lock"]:
         if value == _codec["value"] and not force:
@@ -533,7 +541,10 @@ def watch_volume():
                 spdif_switch()
             if "on sink #" in line and "change" in line:
                 codec_volume()
+            elif "'remove' on sink #" in line:
+                _wake.set()
         p.wait()
+        _wake.set()                        # the server went away: our sink may have too
         time.sleep(1)
 
 
@@ -588,6 +599,7 @@ def volume_for_output(output):
         per[cur] = int(m.group(1))
     new = per.get(output, 40 if output == "headphones" else (int(m.group(1)) if m else 50))
     run("pactl", "set-sink-volume", SINK, f"{new}%")
+    codec_volume(percent=new)       # now: watch_volume() would do it some 40 ms later, after the route has changed
     s["vol_by_output"], s["vol_output"] = per, output
     save_settings(s)
     log(f"volume of {output}: {new} %")
@@ -623,23 +635,46 @@ def pause_players():
         log(f"players not paused: {e}")
 
 
-_jack = threading.Event()
+_wake = threading.Event()  # set by the watchers below: the main loop looks at everything again
+FALLBACK_S = 30            # and it does so this often anyway, should an event have been missed
 
 
 JACK_OUT_CONFIRM = 0       # seconds an unplugged jack has to stay so before it is acted upon (0: at once)
 
 
 def watch_jack():
-    """wake the main loop as soon as the codec reports a jack change (the loop also polls once a second)"""
+    """wake the main loop when the codec reports a jack change"""
     while True:
         try:
             p = subprocess.Popen(["stdbuf", "-oL", "amixer", "-c", CARD, "events"], stdout=subprocess.PIPE, text=True)
+            _wake.set()                 # whatever changed while nobody was listening
             for line in p.stdout:
                 if "Jack" in line:
-                    _jack.set()
-        except OSError:
+                    _wake.set()
+            p.wait()
+        except OSError as e:
+            log(f"no jack events ({e}): the jack is read every {FALLBACK_S} s")
             return
         time.sleep(5)
+
+
+def watch_settings():
+    """wake the main loop when the equalizer's keys change (Settings > Sound, "mac-speakers preset")"""
+    if not gsettings():
+        return
+    from gi.repository import Gio, GLib
+    ctx = GLib.MainContext.new()        # an instance of this thread's own: Gio.Settings is not thread-safe
+    ctx.push_thread_default()
+    g = Gio.Settings.new(SCHEMA)
+    g.connect("changed", lambda *_: _wake.set())
+    g.get_string("preset"), g.get_boolean("enabled")    # only keys that have been read are reported
+    GLib.MainLoop.new(ctx, False).run()
+
+
+def watch_child(p):
+    """wake the main loop when our PipeWire client ends"""
+    p.wait()
+    _wake.set()
 
 
 def cmd_run():
@@ -654,13 +689,13 @@ def cmd_run():
         gsettings().sync()
         s["preset"] = old["preset"]
     save_settings({k: v for k, v in s.items() if k not in ("preset", "eq_enabled") or not gsettings()})
-    for _ in range(120):          # WirePlumber's PCM 0 node (and PCM 2 with the split)
-        if node_id(TWEETERS) and (not split_on() or node_id(WOOFERS)):
-            break
-        time.sleep(0.5)
     state = {"pw": None, "mode": None, "preset": None, "hp": None}
 
     def start(mode):
+        for _ in range(120):      # WirePlumber's PCM 0 node (and PCM 2 with the split): also after a PipeWire restart
+            if node_id(TWEETERS) and (not split_on() or node_id(WOOFERS)):
+                break
+            time.sleep(0.5)
         eq_for_output("headphones" if headphones() else "speakers")
         was = run("pactl", "get-default-sink").stdout.strip()
         if state["pw"]:
@@ -673,9 +708,10 @@ def cmd_run():
         unity_volume(WOOFERS)
         unity_volume(SPDIF)
         state["pw"], state["mode"] = subprocess.Popen(["pipewire", "-c", GEN_CONF]), mode
+        threading.Thread(target=watch_child, args=(state["pw"],), daemon=True).start()
         state["hp"] = headphones()
         for _ in range(40):
-            if node_id(SINK):
+            if node_id(SINK) or state["pw"].poll() is not None:
                 break
             time.sleep(0.25)
         # take the default back only if it was ours (our sink is recreated here) or there is none: another output
@@ -684,6 +720,7 @@ def cmd_run():
             run("pactl", "set-default-sink", SINK)
         time.sleep(0.5)             # after WirePlumber has restored the sink's stored volume
         volume_for_output("headphones" if headphones() else "speakers")
+        codec_volume(force=True)    # a stored volume of 100 % makes no event: the codec would keep its old one
         log(f"{mode} mode, preset {settings()['preset']!r}, leveller {'on' if mode == 'speakers' and settings().get('leveller', True) and leveller_ok() else 'off'}, "
             f"dualband {'on' if mode == 'speakers' and settings().get('dualband', True) and dualband_ok() else 'off'}")
 
@@ -694,41 +731,42 @@ def cmd_run():
 
     threading.Thread(target=watch_volume, daemon=True).start()
     threading.Thread(target=watch_jack, daemon=True).start()
+    threading.Thread(target=watch_settings, daemon=True).start()
     signal.signal(signal.SIGTERM, cleanup)
     signal.signal(signal.SIGINT, cleanup)
     if not split_on():
         log("split_speakers is off: plain mode only (the analog sink feeds both speaker pairs)")
-    tick = 0
     while True:
-        tick += 1
-        jack = _jack.is_set()
-        _jack.clear()
-        if tick % 4 == 1 or jack:   # mode (split) and headphones once a second or on a jack event; the preset key
-            # four times a second. With the speaker split the chain stays up across a headphone change.
-            want = "speakers" if split_on() else "plain"
+        _wake.clear()
+        want = "speakers" if split_on() else "plain"
+        hp = headphones()
+        if state["hp"] and not hp:
+            # A plug going in can make the jack's contact bounce (seen: in, out for 80 ms to 1 s, in again):
+            # that is not somebody pulling the headphones out, and must not pause the players. Believe an
+            # "out" only if it lasts.
+            if JACK_OUT_CONFIRM:
+                time.sleep(JACK_OUT_CONFIRM)
             hp = headphones()
-            if state["hp"] and not hp:
-                # A plug going in can make the jack's contact bounce (seen: in, out for 80 ms to 1 s, in again):
-                # that is not somebody pulling the headphones out, and must not pause the players. Believe an
-                # "out" only if it lasts.
-                if JACK_OUT_CONFIRM:
-                    time.sleep(JACK_OUT_CONFIRM)
-                hp = headphones()
-            if state["mode"] == want == "speakers" and hp != state["hp"] and state["pw"] and state["pw"].poll() is None:
-                # plugging in: the music goes on in the headphones; pulling out: pause first, so that nothing
-                # comes out of the speakers unasked
-                if not hp:
-                    pause_players()
-                eq_for_output("headphones" if hp else "speakers")
-                volume_for_output("headphones" if hp else "speakers")   # before the route: no jump in level
-                set_route(hp)
-                state["hp"] = hp
-                log(f"output: {'headphones' if hp else 'speakers'}")
-            elif want == "plain" and hp != state["hp"] and state["mode"] == "plain":
-                state["mode"] = None    # no split: the plain chain is rebuilt for its description and settings
+        if state["mode"] == want == "speakers" and hp != state["hp"] and state["pw"] and state["pw"].poll() is None:
+            # plugging in: the music goes on in the headphones; pulling out: pause first, so that nothing
+            # comes out of the speakers unasked
+            if not hp:
+                pause_players()
+            # Plugging in: the headphones' volume first, then the route. Pulling out: the other way round,
+            # because until the route has changed the tweeters carry the plain, unfiltered signal.
+            eq_for_output("headphones" if hp else "speakers")
+            if hp:
+                volume_for_output("headphones")
+            set_route(hp)
+            if not hp:
+                volume_for_output("speakers")
+            state["hp"] = hp
+            log(f"output: {'headphones' if hp else 'speakers'}")
+        elif want == "plain" and hp != state["hp"] and state["mode"] == "plain":
+            state["mode"] = None    # no split: the plain chain is rebuilt for its description and settings
         # our PipeWire client survives a restart of the PipeWire daemon (logout and login again within the user
         # manager's lifetime) but its modules are dead then: no sink of ours = start it again
-        lost = tick % 8 == 1 and state["pw"] and state["pw"].poll() is None and not node_id(SINK)
+        lost = state["pw"] and state["pw"].poll() is None and not node_id(SINK)
         if lost:
             log("our sink is gone (PipeWire restarted?): starting again")
         if want != state["mode"] or state["pw"].poll() is not None or lost:
@@ -741,7 +779,7 @@ def cmd_run():
                 apply_preset(cur)
             except SystemExit as e:
                 log(str(e))
-        _jack.wait(0.25)
+        _wake.wait(FALLBACK_S)
 
 
 def cmd_preset(name):

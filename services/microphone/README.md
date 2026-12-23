@@ -47,6 +47,7 @@ For the device label in another language see [`translations/`](../translations).
 ## Remove
 
 ```sh
+pactl set-default-source alsa_input.pci-0000_00_1b.0.capture.0.0      # the plain input again
 systemctl --user disable --now mac-mic.service mac-mic-jack.service
 rm ~/.config/pipewire/mac-mic.conf ~/.config/pipewire/pipewire.conf.d/10-mac-quantum.conf \
    ~/.config/wireplumber/wireplumber.conf.d/52-mac-mic.conf ~/.local/bin/mac-mic-jack \

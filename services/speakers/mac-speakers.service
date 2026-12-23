@@ -4,13 +4,21 @@ After=pipewire.service wireplumber.service pipewire-pulse.service
 Wants=wireplumber.service
 # stopped and restarted together with the PipeWire daemon: its sinks live there
 PartOf=pipewire.service
+# a fault that is there at every start (a broken data file) ends here instead of repeating for ever
+StartLimitIntervalSec=60
+StartLimitBurst=10
 
 [Service]
 ExecStart=%h/.local/bin/mac-speakers run
 Restart=on-failure
 RestartSec=3
-# exit code 1 = split_speakers off (stock kernel or option not set): nothing to do, do not restart
-RestartPreventExitStatus=1
+# the restrictions PipeWire's own units have
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+NoNewPrivileges=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
 
 [Install]
 WantedBy=pipewire.service

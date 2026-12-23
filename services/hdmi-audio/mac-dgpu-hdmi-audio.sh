@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
 # MacBookPro11,5: the AMD dGPU HDMI audio function (0000:01:00.1)
 # is exposed only while an external display is connected to the dGPU (HDMI or Thunderbolt/DP).
 # Without a display, PipeWire opens the HDMI channels at the start of every session (GDM's too) to
